@@ -37,55 +37,6 @@ func gone(t *testing.T, es *ExplorationStore, id int64) bool {
 	return n == nil
 }
 
-// TestSoftDeleteIntent: soft deletion sets deleted + delete_reason and keeps the node.
-func TestSoftDeleteIntent(t *testing.T) {
-	d, err := Open(testDSN(t))
-	if err != nil {
-		SkipPGUnavailable(t, err)
-	}
-	defer d.Close()
-	expID, err := d.CreateExploration("soft delete", "soft delete")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer d.Exec(`DELETE FROM explorations WHERE id=$1`, expID)
-	es := d.Exploration(expID)
-
-	intent := mustIntent(t, es, "intent to delete")
-	if err := es.SetIntentState(intent, "paused"); err != nil {
-		t.Fatal(err)
-	}
-	summary, err := es.SoftDeleteIntent(intent, "wrong direction call")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if summary != "intent to delete" {
-		t.Fatalf("summary=%q, want intent to delete", summary)
-	}
-	n, err := es.GetNode(intent)
-	if err != nil || n == nil {
-		t.Fatalf("intent removed by soft delete: n=%+v err=%v", n, err)
-	}
-	if n.State != StateIntentDeleted || n.DeleteReason != "wrong direction call" {
-		t.Fatalf("state=%q delete_reason=%q, want deleted/wrong direction call", n.State, n.DeleteReason)
-	}
-	// Open intents may also be soft-deleted.
-	openIntent := mustIntent(t, es, "open intent")
-	if _, err := es.SoftDeleteIntent(openIntent, "direction no longer needed"); err != nil {
-		t.Fatalf("soft delete open intent: %v", err)
-	}
-	if n, err := es.GetNode(openIntent); err != nil || n == nil || n.State != StateIntentDeleted {
-		t.Fatalf("open intent not soft-deleted: n=%+v err=%v", n, err)
-	}
-
-	// Already-deleted and other states cannot be soft-deleted again.
-	if _, err := es.SoftDeleteIntent(intent, "delete again"); err == nil {
-		t.Fatal("soft-deleting an already-deleted intent unexpectedly succeeded")
-	}
-}
-
-// TestHardDeleteCascadesExclusiveDescendants: hard deletion cascades along the
-// chain, removing exclusively-owned descendants down to the leaves.
 func TestHardDeleteCascadesExclusiveDescendants(t *testing.T) {
 	d, err := Open(testDSN(t))
 	if err != nil {

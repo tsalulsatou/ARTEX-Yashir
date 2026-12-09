@@ -1,4 +1,4 @@
-import type { LLMCachePolicy, LLMPolicyInput } from "@/lib/types";
+import type { LLMCachePolicy, LLMPolicyInput, TaskFact, TaskHint } from "@/lib/types";
 // Real backend client. /api/* is proxied to the Go backend (next.config rewrites).
 // Returns the domain types in lib/types.ts. Shapes match the backend handlers;
 // a few fields the backend serializes differently (e.g. created_at as a unix int)
@@ -441,8 +441,11 @@ export const api = {
       llm_rotate: llmRotate,
     }),
   deleteTask: (id: string, options: DeleteTaskOptions) => del<DeleteTaskResult>(`/tasks/${id}`, options),
-  controlTask: (id: string, action: "pause" | "resume" | "resume_planning") =>
-    post<{ id: string; paused: boolean; queued: boolean; status: string }>(`/tasks/${id}/control`, { action }),
+  controlTask: (id: string, action: "pause" | "resume" | "resume_planning" | "pause_planner" | "resume_planner") =>
+    post<{ id: string; paused: boolean; queued: boolean; planner_paused: boolean; status: string }>(
+      `/tasks/${id}/control`,
+      { action },
+    ),
   extendTask: (id: string, seconds: number) =>
     post<{
       id: string;
@@ -485,14 +488,13 @@ export const api = {
     intentId: string,
     action: "pause" | "resume" | "cancel",
     reason?: string,
-    // cancel only: soft (default, soft delete, intent set to deleted + deletion reason recorded) | hard (real delete, cascades to exclusive descendants).
-    mode?: "soft" | "hard",
   ) =>
     post<{
       id: number;
-      state: "paused" | "open" | "deleted" | "";
+      state: "paused" | "open" | "";
+      // cancel: the intent and the nodes supported solely by it are removed (physical).
       deleted?: { intents: number; facts: number; findings: number; activities: number };
-    }>(`/tasks/${taskId}/intents/${intentId}/control`, { action, reason: reason ?? "", mode: mode ?? "soft" }),
+    }>(`/tasks/${taskId}/intents/${intentId}/control`, { action, reason: reason ?? "" }),
   sendWorkerMessage: (taskId: string, intentId: string, message: string, requestId: string) =>
     post<{
       id: number;
@@ -500,10 +502,55 @@ export const api = {
       accepted: true;
       request_id: string;
     }>(`/tasks/${taskId}/intents/${intentId}/messages`, { message, request_id: requestId }),
+  // Non-interrupting course-correction for a RUNNING worker: its next tool call is
+  // blocked and the message goes straight to the model (no pause, no lost progress).
+  steerIntent: (taskId: string, intentId: string, message: string) =>
+    post<{ id: number; steered: true; delivered: "before_next_tool_call" }>(
+      `/tasks/${taskId}/intents/${intentId}/steer`,
+      { message },
+    ),
   taskLLMResolution: (id: string) => get<TaskLLMResolutions>(`/tasks/${id}/llm/resolution`),
   // Rerun an intent that did not succeed (blocked/exhausted/stopped): set back to open, and a worker re-claims and reruns it from scratch.
   rerunIntent: (taskId: string, intentId: string) =>
     post<{ id: string; reopened: number }>(`/tasks/${taskId}/intents/${intentId}/rerun`),
+  // ---- facts / hints (operator edits of the exploration graph) ----
+  taskFacts: (taskId: string, before?: number, limit?: number) => {
+    const query = new URLSearchParams();
+    if (before) query.set("before", String(before));
+    if (limit) query.set("limit", String(limit));
+    const qs = query.toString();
+    return get<{ facts: TaskFact[]; has_more: boolean }>(`/tasks/${taskId}/facts${qs ? `?${qs}` : ""}`).then((r) => ({
+      ...r,
+      facts: arr(r.facts),
+    }));
+  },
+  addFact: (
+    taskId: string,
+    body: {
+      summary: string;
+      detail?: string;
+      evidence?: string;
+      confidence?: "observed" | "inferred";
+      intent_id?: number;
+    },
+  ) => post<TaskFact>(`/tasks/${taskId}/facts`, body),
+  updateFact: (
+    taskId: string,
+    factId: number,
+    body: { summary: string; detail?: string; evidence?: string; confidence?: "observed" | "inferred" },
+  ) => patch<TaskFact>(`/tasks/${taskId}/facts/${factId}`, body),
+  // A fact with no links is deleted outright; one that carries lineage keeps its node
+  // (content cleared, marked deleted). The response says which happened.
+  deleteFact: (taskId: string, factId: number, reason?: string) =>
+    del<{ ok: true; id: number; deleted: "hard" | "soft" }>(`/tasks/${taskId}/facts/${factId}`, {
+      reason: reason ?? "",
+    }),
+  taskHints: (taskId: string) =>
+    get<{ hints: TaskHint[] }>(`/tasks/${taskId}/hints`).then((r) => ({ ...r, hints: arr(r.hints) })),
+  addHint: (taskId: string, text: string) => post<TaskHint>(`/tasks/${taskId}/hints`, { text }),
+  updateHint: (taskId: string, hintId: number, text: string) =>
+    patch<TaskHint>(`/tasks/${taskId}/hints/${hintId}`, { text }),
+  deleteHint: (taskId: string, hintId: number) => del<{ ok: true; id: number }>(`/tasks/${taskId}/hints/${hintId}`),
   // Batch-rerun every blocked intent of this task (one-click retry all when a single network/LLM outage blocked several).
   rerunBlocked: (taskId: string) => post<{ id: string; reopened: number }>(`/tasks/${taskId}/intents/rerun-blocked`),
   setActive: (id: string) => post<{ active: string }>("/active", { id }),
@@ -1192,7 +1239,12 @@ export const api = {
     ),
   chat: (message: string, task?: string, attachments?: ChatAttachment[], seg?: number) =>
     post<{ reply: string; mode: string }>(`/chat${tq(task)}`, { message, attachments, seg }),
-  chatStatus: (taskId: string) => get<{ running: boolean }>(`/tasks/${taskId}/chat/status`),
+  // ?seg=<n> scopes the answer to one main-agent conversation segment (several may
+  // run at the same time); without it the server reports the newest segment.
+  chatStatus: (taskId: string, seg?: number) =>
+    get<{ running: boolean; seg?: number; running_segs?: Record<string, boolean> }>(
+      `/tasks/${taskId}/chat/status${seg !== undefined ? `?seg=${seg}` : ""}`,
+    ),
   // Option 1, file upload: lands in the session/task working directory uploads/, returning a relative path the agent can Read.
   chatUpload: async (scope: "task" | "session" | "staging", id: string, files: File[]) => {
     const totalSize = files.reduce((total, file) => total + file.size, 0);
@@ -1217,7 +1269,27 @@ export const api = {
     if (!r.ok) throw new Error(t("Upload failed: {error}", { error: `${r.status} ${await r.text()}` }));
     return r.json() as Promise<{ attachments: ChatAttachment[] }>;
   },
-  stopChat: (taskId: string) => post<{ status: string }>(`/tasks/${taskId}/chat/stop`, {}),
+  // Steering: a course-correction delivered to a RUNNING agent before its next tool
+  // call, so nothing is paused and no progress is lost.
+  steerMainChat: (taskId: string, message: string, seg?: number) =>
+    post<{ steered: true; seg: number; delivered: "before_next_tool_call" }>(`/tasks/${taskId}/chat/steer`, {
+      message,
+      seg: seg ?? 0,
+    }),
+  // Delete one main-agent conversation segment: its activity rows, its segment row and
+  // its stored transcript. A segment with a turn in flight is refused.
+  deleteMainSession: (taskId: string, seg: number) =>
+    del<{ deleted: true; seg: number; activities: number; warning?: string }>(`/tasks/${taskId}/chat/sessions/${seg}`),
+  // A message to the planner behaves like a message to a Worker: with a planning
+  // round in flight it steers that round (delivered before its next tool call);
+  // with no round it wakes the planner and starts one with this text.
+  messagePlanner: (taskId: string, message: string) =>
+    post<{ accepted: true; delivered: "before_next_tool_call" | "next_round" }>(`/tasks/${taskId}/planner/message`, {
+      message,
+    }),
+  // Stops one segment (?seg=<n>) or, without it, every main-agent turn of the task.
+  stopChat: (taskId: string, seg?: number) =>
+    post<{ status: string }>(`/tasks/${taskId}/chat/stop${seg !== undefined ? `?seg=${seg}` : ""}`, {}),
   gc: (ttl = 86400) => post<{ removed: number }>(`/gc?ttl=${ttl}`, {}),
 
   // ---- LLM ----

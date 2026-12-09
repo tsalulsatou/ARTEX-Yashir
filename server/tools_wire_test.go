@@ -64,10 +64,13 @@ func TestWireTools(t *testing.T) {
 	} else if _, ok := bash.(*diagnosedShellTool); !ok {
 		t.Error("Bash is missing the runtime missing-executable diagnostic wrapper")
 	}
-	// planner is not bound to record_fact → resolving a base that contains it drops it.
+	// This fork gives the planner record_fact on purpose: it may record a conclusion of
+	// its own and choose the lineage (intent_id binds it, omitting it records a
+	// task-level fact). Upstream dropped the tool for the planner because it had no
+	// intent to bind to; the choice is now explicit in the tool description.
 	planner := names(agent.ToolResolve()(ctx, "planner", base))
-	if _, ok := planner["record_fact"]; ok {
-		t.Error("planner should not get record_fact (not bound)")
+	if _, ok := planner["record_fact"]; !ok {
+		t.Error("planner lost record_fact (this fork enables it so the planner can choose the fact's lineage)")
 	}
 
 	// Edit description + add a default to a scalar param, then confirm the resolved

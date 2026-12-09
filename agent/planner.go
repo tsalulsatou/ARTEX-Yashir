@@ -740,6 +740,13 @@ func (p *Planner) planOnce(ctx context.Context, taskID int64, as *db.AssetStore,
 	// enters wrap-up in place (on the live ctx), so a stuck single round no longer
 	// bypasses wrap-up — no external hard-ctx backstop needed. ctx carries only
 	// pause / kill / shutdown.
+	// Operator instructions the server queued while this planner was busy. They are
+	// the human's own words, so they are not framed as untrusted data; they are
+	// stated as instructions that override the round's default direction.
+	if notes := operatorNotesFrom(ctx); len(notes) > 0 {
+		input += "\n\n[Operator instructions received since the last round — act on these before continuing]\n" +
+			strings.Join(notes, "\n---\n")
+	}
 	input += "\n\n" + planningRoundContract
 	var toolErrors []string
 	_, terminal, err := captureRun(ctx, opts, input,

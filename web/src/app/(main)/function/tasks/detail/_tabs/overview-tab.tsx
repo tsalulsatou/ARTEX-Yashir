@@ -20,6 +20,7 @@ import {
   XIcon,
 } from "lucide-react";
 
+import { GraphNotesCard } from "@/components/graph-notes-card";
 import { StatusBadge } from "@/components/status-badge";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -894,6 +895,8 @@ export function OverviewTab({ taskId }: { taskId: string }) {
           )}
         </CardContent>
       </Card>
+      {/* Operator edits of the graph: facts and strategic hints. */}
+      <GraphNotesCard taskId={taskId} />
       {/* Egress: what the per-task proxy enforces and its recent decisions */}
       <TaskEgressCard taskId={taskId} />
       {/* Heartbeat */}

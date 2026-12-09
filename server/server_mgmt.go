@@ -317,7 +317,16 @@ func (s *Server) waitTaskQuiescent(ctx context.Context, taskID string) error {
 	defer ticker.Stop()
 	for {
 		s.chatMu.Lock()
-		chatBusy := s.chatBusy[taskID]
+		// Every segment of the task, not just the newest: deletion must wait for all
+		// main-agent turns.
+		chatBusy := false
+		prefix := taskChatBusyPrefix(taskID)
+		for key, busy := range s.chatBusy {
+			if busy && strings.HasPrefix(key, prefix) {
+				chatBusy = true
+				break
+			}
+		}
 		s.chatMu.Unlock()
 		if s.engine.inflightCount(taskID) == 0 && !chatBusy {
 			return nil

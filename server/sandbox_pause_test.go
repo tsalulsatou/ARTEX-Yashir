@@ -103,7 +103,7 @@ func TestSandboxFailureStaysPausedWhenPersistenceFails(t *testing.T) {
 	ctx := s.engine.execContextFor(context.Background(), task.ID)
 	chat, cancel := context.WithCancelCause(context.Background())
 	defer cancel(context.Canceled)
-	s.chatCancel[task.ID] = cancel
+	s.chatCancel[taskChatBusyKey(task.ID, 0)] = cancel
 	if err := m.pg.Close(); err != nil {
 		t.Fatal(err)
 	}

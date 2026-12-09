@@ -354,6 +354,22 @@ function TaskDetailInner() {
     }
   }
 
+  // togglePlanner holds/releases PLANNER dispatch only: running workers keep going,
+  // no new intents are dispatched, and completion is not judged while held. Used for
+  // stages that must run serially, or when the planner keeps dispatching work that
+  // collides with itself.
+  async function togglePlanner() {
+    if (!task || ["done", "failed", "timeout"].includes(task.status)) return;
+    const next = !task.planner_paused;
+    try {
+      await api.controlTask(id, next ? "pause_planner" : "resume_planner");
+      toast.success(next ? t("Planner paused") : t("Planner resumed"));
+      load();
+    } catch (e) {
+      toast.error(t("Operation failed: {error}", { error: (e as Error).message }));
+    }
+  }
+
   async function extendTaskTimeout(seconds: number) {
     if (!task || ["done", "failed", "timeout"].includes(task.status)) return;
     try {
@@ -525,6 +541,26 @@ function TaskDetailInner() {
           >
             {t("+15m")}
           </Button>
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <span className="inline-flex">
+                <Button
+                  size="sm"
+                  variant={task.planner_paused ? "default" : "outline"}
+                  onClick={() => void togglePlanner()}
+                  disabled={terminal || paused}
+                >
+                  {task.planner_paused ? <PlayIcon data-icon="inline-start" /> : <PauseIcon data-icon="inline-start" />}
+                  {task.planner_paused ? t("Resume planner") : t("Pause planner")}
+                </Button>
+              </span>
+            </TooltipTrigger>
+            <TooltipContent className="max-w-sm break-words">
+              {t(
+                "Stops the planner only: no new intents are dispatched and completion is not judged. Running workers keep going. Use it when a stage must run serially or the planner keeps dispatching colliding work.",
+              )}
+            </TooltipContent>
+          </Tooltip>
           <Button size="sm" variant={controlVariant} onClick={togglePause} disabled={terminal}>
             {controlIcon}
             {controlLabel}

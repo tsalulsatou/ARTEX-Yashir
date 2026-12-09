@@ -284,6 +284,15 @@ func wireTools(pg *db.DB, domainReg map[string]actool.CoreTool) {
 			log.Printf("[tools] seed %s failed: %v", s.Key, err)
 		}
 	}
+	// This fork lets the planner record facts too (it chooses the lineage: intent_id
+	// binds the fact to an intent, omitting it records a task-level fact). SeedTool is
+	// first-insert only, so a database seeded before the fork still binds record_fact
+	// to the worker alone, and ToolResolve would drop it for the planner.
+	if _, err := pg.Exec(`UPDATE tools
+SET agents = (agents::jsonb || '["planner"]'::jsonb), updated_at=now()
+WHERE key='record_fact' AND system AND agents::jsonb = '["worker"]'::jsonb`); err != nil {
+		log.Printf("[tools] bind record_fact to the planner: %v", err)
+	}
 	// Seed the traffic host tools so they're bindable per-agent like built-ins.
 	// Default binding = worker (preserves prior behavior). Their runtime availability
 	// is still gated by the global capture switch (hostTools() returns them only when

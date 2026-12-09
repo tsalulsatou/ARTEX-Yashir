@@ -19,6 +19,10 @@ import (
 // it to distinguish an expected control race (HTTP 409) from a storage failure.
 var ErrIntentStateConflict = errors.New("intent state changed concurrently")
 
+// ErrMainSessionNotFound marks a delete of a main-agent conversation segment that does
+// not exist (only created segments have a row; segment 0 is implicit).
+var ErrMainSessionNotFound = errors.New("main-agent conversation not found")
+
 // ErrIntentClaimLost marks a heartbeat or a result write rejected by the claim
 // fence: the caller's unclaim token is no longer the intent's current one (its
 // claim expired and another worker took the intent over, or it was already
@@ -470,54 +474,6 @@ type IntentCleanup struct {
 	Activities int64 `json:"activities"`
 }
 
-// SoftDeleteIntent soft-deletes an open/running/paused intent: it sets
-// state='deleted' and records the user-provided delete reason in the
-// delete_reason field, keeping the intent node and all its outputs/lineage
-// (unlike the old implementation, which attached a separate fact to the graph).
-// Returns the intent's summary from before deletion, for the planner
-// notification. Side conversations are cleaned up together with the deleted
-// state. The caller must stop any running worker first to avoid later writes.
-func (s *ExplorationStore) SoftDeleteIntent(id int64, reason string) (string, error) {
-	tx, err := s.db.Begin()
-	if err != nil {
-		return "", err
-	}
-	defer tx.Rollback()
-
-	var state string
-	var rawPayload []byte
-	if err := tx.QueryRow(`SELECT state, payload FROM exploration_nodes
-		WHERE id=$1 AND exploration_id=$2 AND kind='intent' FOR UPDATE`, id, s.expID).Scan(&state, &rawPayload); err != nil {
-		if err == sql.ErrNoRows {
-			return "", fmt.Errorf("intent not found")
-		}
-		return "", err
-	}
-	if state != "running" && state != "paused" && state != "open" {
-		return "", fmt.Errorf("%w: intent state %s cannot be deleted", ErrIntentStateConflict, state)
-	}
-	if _, err := tx.Exec(`UPDATE exploration_nodes
-		SET state='deleted', delete_reason=$3, blocked_reason=NULL,
-		    content_version=content_version+1, completed_at=now()
-		WHERE id=$1 AND exploration_id=$2`, id, s.expID, reason); err != nil {
-		return "", err
-	}
-	// The main intent's audit trail is kept, but the side-question session is
-	// atomically cleaned up with the deleted state (the delayed snapshot would
-	// reject it).
-	if _, err := tx.Exec(`DELETE FROM side_question_sessions WHERE intent_id=$1`, id); err != nil {
-		return "", err
-	}
-	var summary string
-	var p map[string]any
-	if json.Unmarshal(rawPayload, &p) == nil {
-		if sm, ok := p["summary"].(string); ok {
-			summary = sm
-		}
-	}
-	return summary, tx.Commit()
-}
-
 // CancelIntent physically deletes an intent plus all exclusively-owned
 // descendant nodes "supported only by that intent" — nodes reachable downward
 // from the intent along yields/derived_from whose every parent (the source of
@@ -830,12 +786,18 @@ func scanNodes(rows *sql.Rows) ([]*Node, error) {
 }
 
 // ListByKind lists nodes of a kind (newest first).
+// factLivePredicate hides facts the operator deleted from every reader that lists a
+// kind (the agents' list_facts, the dedup/gate/hypothesis scans, the cold-digest
+// folder). The node itself stays in the graph, and GetNode/Nodes still return it, so
+// the trail remains visible; only its content is gone.
+const factLivePredicate = ` AND (kind <> 'fact' OR COALESCE(payload->>'deleted_by_human','false') <> 'true')`
+
 func (s *ExplorationStore) ListByKind(kind string, limit int) ([]*Node, error) {
 	if limit <= 0 {
 		limit = 500
 	}
 	rows, err := s.db.Query(`SELECT `+nodeCols+` FROM exploration_nodes
-WHERE exploration_id=$1 AND kind=$2 ORDER BY id DESC LIMIT $3`, s.expID, kind, limit)
+WHERE exploration_id=$1 AND kind=$2`+factLivePredicate+` ORDER BY id DESC LIMIT $3`, s.expID, kind, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -852,7 +814,7 @@ func (s *ExplorationStore) ListByKindPage(kind string, before int64, limit int) 
 		limit = 300
 	}
 	rows, err := s.db.Query(`SELECT `+nodeCols+` FROM exploration_nodes
-WHERE exploration_id=$1 AND kind=$2 AND ($3 <= 0 OR id < $3)
+WHERE exploration_id=$1 AND kind=$2`+factLivePredicate+` AND ($3 <= 0 OR id < $3)
 ORDER BY id DESC LIMIT $4`, s.expID, kind, before, limit+1)
 	if err != nil {
 		return nil, false, err
@@ -903,7 +865,7 @@ func (s *ExplorationStore) ListAllByKind(kind string, pageSize int) ([]*Node, er
 // filter (payload->>'summary' ILIKE %q%). Fetches one extra row so the caller can
 // probe hasMore. Empty q = no filter. Newest-first by id.
 func (s *ExplorationStore) listByKindPageFiltered(kind string, before int64, limit int, q string) ([]*Node, error) {
-	where := `exploration_id=$1 AND kind=$2 AND ($3 <= 0 OR id < $3)`
+	where := `exploration_id=$1 AND kind=$2` + factLivePredicate + ` AND ($3 <= 0 OR id < $3)`
 	args := []any{s.expID, kind, before}
 	if q != "" {
 		args = append(args, "%"+q+"%")
@@ -922,7 +884,7 @@ WHERE `+where+` ORDER BY id DESC LIMIT $`+fmt.Sprintf("%d", len(args)), args...)
 // countByKindFiltered counts nodes of a kind under the same summary filter, for a
 // page's total. Empty q = count all of that kind.
 func (s *ExplorationStore) countByKindFiltered(kind, q string) (int, error) {
-	where := `exploration_id=$1 AND kind=$2`
+	where := `exploration_id=$1 AND kind=$2` + factLivePredicate
 	args := []any{s.expID, kind}
 	if q != "" {
 		args = append(args, "%"+q+"%")
@@ -2388,6 +2350,35 @@ func (s *ExplorationStore) ListMainSessions() ([]MainSession, error) {
 	}
 	out = append(out, MainSession{Seq: 0}) // implicit original session (oldest)
 	return out, nil
+}
+
+// DeleteMainSession removes one main-agent conversation segment: its activity rows
+// and, for a created segment (seq>0), the main_sessions row. Segment 0 is the implicit
+// original conversation, so only its activity goes. The caller stops the segment first
+// (a running turn would write into the rows being deleted) and removes the transcript
+// files itself.
+func (s *ExplorationStore) DeleteMainSession(seg int) (int64, error) {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback()
+	res, err := tx.Exec(`DELETE FROM activity
+WHERE exploration_id=$1 AND COALESCE(main_seg,0)=$2 AND COALESCE(worker,'')='mainagent'`, s.expID, seg)
+	if err != nil {
+		return 0, err
+	}
+	n, _ := res.RowsAffected()
+	if seg > 0 {
+		res, err := tx.Exec(`DELETE FROM main_sessions WHERE exploration_id=$1 AND seq=$2`, s.expID, seg)
+		if err != nil {
+			return 0, err
+		}
+		if affected, _ := res.RowsAffected(); affected == 0 {
+			return 0, ErrMainSessionNotFound
+		}
+	}
+	return n, tx.Commit()
 }
 
 // NewMainSession creates the next main-session segment (seq = current+1) and returns

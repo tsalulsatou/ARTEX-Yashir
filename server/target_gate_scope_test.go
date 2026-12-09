@@ -261,7 +261,7 @@ func (f *targetScopeFixture) mainAgentTurn(t *testing.T, task *Task) scopeProbe 
 	waitUntil(t, "the main-agent turn to finish", func() bool {
 		f.s.chatMu.Lock()
 		defer f.s.chatMu.Unlock()
-		return !f.s.chatBusy[task.ID]
+		return !f.s.chatBusy[taskChatBusyKey(task.ID, 0)]
 	})
 	return got
 }

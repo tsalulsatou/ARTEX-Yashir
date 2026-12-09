@@ -128,6 +128,10 @@ type Server struct {
 	// concurrent messages don't corrupt the shared exp<id>-main transcript.
 	chatMu   sync.Mutex
 	chatBusy map[string]bool
+	// mainSteerMu guards mainSteerBox: operator course-corrections queued for a
+	// running main-agent turn, keyed by the same (task, segment) key as chatBusy.
+	mainSteerMu  sync.Mutex
+	mainSteerBox map[string][]string
 	// chatCancel holds the cancel func for each in-flight conversation run (keyed by
 	// convBusyKey), so a manual stop can abort JUST that session's agent run. Set/
 	// cleared alongside chatBusy under chatMu. Aborting a run does NOT touch the P3
@@ -896,6 +900,14 @@ func (s *Server) apiRoutes() *apiMux {
 	s.handle(mux, "POST /api/tasks/{id}/goals", perm.Authenticated, s.addGoal)                        // goal management: human-added goal (revives the task)
 	s.handle(mux, "PATCH /api/tasks/{id}/goals/{gid}", perm.Authenticated, s.editGoal)                // goal management: edit a goal (revives the task)
 	s.handle(mux, "DELETE /api/tasks/{id}/goals/{gid}", perm.Authenticated, s.deleteGoal)             // goal management: hard-delete a goal (no revival)
+	s.handle(mux, "GET /api/tasks/{id}/facts", perm.Authenticated, s.listFacts)                    // operator read/edit of the graph's facts
+	s.handle(mux, "POST /api/tasks/{id}/facts", perm.Authenticated, s.addFact)                      // operator-written fact (origin human)
+	s.handle(mux, "PATCH /api/tasks/{id}/facts/{fid}", perm.Authenticated, s.editFact)              // edit one fact's text
+	s.handle(mux, "DELETE /api/tasks/{id}/facts/{fid}", perm.Authenticated, s.deleteFact)           // clear a fact, keep the node (deleted_by_human)
+	s.handle(mux, "GET /api/tasks/{id}/hints", perm.Authenticated, s.listHints)                     // operator read/edit of the planner's hints
+	s.handle(mux, "POST /api/tasks/{id}/hints", perm.Authenticated, s.addHint)                      // operator-written hint (origin human)
+	s.handle(mux, "PATCH /api/tasks/{id}/hints/{hid}", perm.Authenticated, s.editHint)              // edit one hint
+	s.handle(mux, "DELETE /api/tasks/{id}/hints/{hid}", perm.Authenticated, s.deleteHint)           // hard-delete one hint
 	s.handle(mux, "GET /api/tasks/{id}/constraints", perm.Authenticated, s.listConstraints)           // constraint management: list this task's operation constraints
 	s.handle(mux, "POST /api/tasks/{id}/constraints", perm.Authenticated, s.addConstraint)            // constraint management: add a constraint (planner not notified)
 	s.handle(mux, "PATCH /api/tasks/{id}/constraints/{cid}", perm.Authenticated, s.editConstraint)    // constraint management: edit a constraint
@@ -907,6 +919,7 @@ func (s *Server) apiRoutes() *apiMux {
 	s.handle(mux, "GET /api/tasks/{id}/llm/resolution", perm.Authenticated, s.taskLLMResolutionHandler)
 	s.handle(mux, "POST /api/tasks/{id}/intents/{iid}/control", perm.Authenticated, s.controlIntent)
 	s.handle(mux, "POST /api/tasks/{id}/intents/{iid}/messages", perm.Authenticated, s.sendWorkerMessage)
+	s.handle(mux, "POST /api/tasks/{id}/intents/{iid}/steer", perm.Authenticated, s.steerIntent) // operator course-correction without interrupting the Worker
 	s.handle(mux, "POST /api/tasks/{id}/intents/{iid}/rerun", perm.Authenticated, s.rerunIntent)    // rerun one blocked/exhausted/stopped intent
 	s.handle(mux, "POST /api/tasks/{id}/intents/rerun-blocked", perm.Authenticated, s.rerunBlocked) // batch-rerun all blocked intents of this task
 	s.handle(mux, "POST /api/active", perm.Authenticated, s.setActive)
@@ -1008,6 +1021,9 @@ func (s *Server) apiRoutes() *apiMux {
 	s.handle(mux, "POST /api/chat/upload", perm.Authenticated, s.chatUpload) // upload method 1: files land in uploads/ under the conversation/task work dir
 	s.handle(mux, "GET /api/tasks/{id}/chat/status", perm.Authenticated, s.taskChatStatus)
 	s.handle(mux, "POST /api/tasks/{id}/chat/stop", perm.Authenticated, s.stopChat)
+	s.handle(mux, "POST /api/tasks/{id}/chat/steer", perm.Authenticated, s.steerMainChat)       // operator course-correction for a running main-agent turn
+	s.handle(mux, "DELETE /api/tasks/{id}/chat/sessions/{seg}", perm.Authenticated, s.deleteMainSession) // delete one main-agent conversation segment (rows + transcript)
+	s.handle(mux, "POST /api/tasks/{id}/planner/message", perm.Authenticated, s.messagePlanner) // operator message: wakes the planner and becomes its next round's input
 
 	// --- Admin API (PostgreSQL data source; new database & admin console plan) ---
 	s.handle(mux, "DELETE /api/tasks/{id}", perm.Authenticated, s.pgDeleteTask)
@@ -1319,6 +1335,7 @@ func (s *Server) listTasks(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		dto := taskDTO(t, s.resolvedTaskStatus(t))
+		dto.PlannerPaused = s.engine.IsPlannerHeld(t.ID)
 		applyTaskArchiveBlocker(&dto, archiveBlockers)
 		s.applyTaskMetrics(&dto, t, metrics[t.ExpID])
 		dtos = append(dtos, dto)
@@ -1407,8 +1424,9 @@ func (s *Server) control(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, err.Error())
 		return
 	}
-	if req.Action != "pause" && req.Action != "resume" && req.Action != "resume_planning" {
-		writeErr(w, 400, "action must be pause|resume|resume_planning")
+	if req.Action != "pause" && req.Action != "resume" && req.Action != "resume_planning" &&
+		req.Action != "pause_planner" && req.Action != "resume_planner" {
+		writeErr(w, 400, "action must be pause|resume|resume_planning|pause_planner|resume_planner")
 		return
 	}
 	result, err := s.applyTaskControl(t, req.Action)
@@ -1442,7 +1460,6 @@ func (s *Server) controlIntent(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Action string `json:"action"`
 		Reason string `json:"reason"` // required for cancel (delete): deletion reason
-		Mode   string `json:"mode"`   // cancel only: soft (default, soft delete) | hard (real delete, cascades away exclusively-owned descendants)
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeErr(w, 400, "bad json: "+err.Error())
@@ -1453,7 +1470,7 @@ func (s *Server) controlIntent(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	result, err := s.applyIntentControl(r.Context(), t, iid, req.Action, req.Reason, req.Mode)
+	result, err := s.applyIntentControl(r.Context(), t, iid, req.Action, req.Reason)
 	if err != nil {
 		writeErr(w, 409, err.Error())
 		return
@@ -2258,6 +2275,7 @@ func (s *Server) getTask(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	dto := taskDTO(t, s.resolvedTaskStatus(t))
+	dto.PlannerPaused = s.engine.IsPlannerHeld(t.ID)
 	metrics, err := s.m.PG().TaskListMetrics(t.ExpID)
 	if err != nil {
 		log.Printf("[tasks] detail metrics query failed for %s — metrics zeroed: %v", t.ID, err)
@@ -4718,6 +4736,22 @@ func (s *Server) startTaskChat(t *Task, turn taskChatTurn) (mode, reply string, 
 	if agentMessage == "" {
 		agentMessage = turn.Message
 	}
+	// The turn belongs to whichever main-agent segment the user is chatting in (any
+	// segment is interactive, like the top-level chat conversations). Stamp every
+	// mainagent row with it so this turn's transcript + activity land in that segment.
+	// Missing seg (older clients) falls back to the newest segment. Resolved BEFORE
+	// admission, because the busy key is per segment: several main agents (one per
+	// conversation segment) may run at the same time, while two turns in the SAME
+	// segment stay serialized — they share one transcript and one conversation.
+	mainSeg := 0
+	if turn.Seg != nil && *turn.Seg >= 0 {
+		mainSeg = *turn.Seg
+	} else {
+		mainSeg, _ = t.Store.CurrentMainSeg()
+	}
+	segPtr := &mainSeg
+	busyKey := taskChatBusyKey(t.ID, mainSeg)
+
 	// Admission is serialized with deletion's chat cancellation. Mark every chat
 	// turn busy before its first activity/file write, including rule-mode turns.
 	// If deletion wins the race, the second barrier check rejects this request.
@@ -4726,27 +4760,15 @@ func (s *Server) startTaskChat(t *Task, turn taskChatTurn) (mode, reply string, 
 		s.chatMu.Unlock()
 		return "", "", errTaskChatDeleting
 	}
-	if s.chatBusy[t.ID] {
+	if s.chatBusy[busyKey] {
 		s.chatMu.Unlock()
 		return "", "", errTaskChatBusy
 	}
 	ctx, cancel := context.WithCancelCause(s.ctx)
 	ctx = intercept.WithReviewContext(ctx, "", intercept.ReviewBackground{Source: intercept.BackgroundUserMessage, Text: turn.Message})
-	s.chatBusy[t.ID] = true
-	s.chatCancel[t.ID] = cancel
+	s.chatBusy[busyKey] = true
+	s.chatCancel[busyKey] = cancel
 	s.chatMu.Unlock()
-
-	// The turn belongs to whichever main-agent segment the user is chatting in (any
-	// segment is interactive, like the top-level chat conversations). Stamp every
-	// mainagent row with it so this turn's transcript + activity land in that segment.
-	// Missing seg (older clients) falls back to the newest segment.
-	mainSeg := 0
-	if turn.Seg != nil && *turn.Seg >= 0 {
-		mainSeg = *turn.Seg
-	} else {
-		mainSeg, _ = t.Store.CurrentMainSeg()
-	}
-	segPtr := &mainSeg
 
 	// Persist + broadcast the human turn so the main-agent orchestration session survives page
 	// reloads and updates live: the conversation lives in the activity stream as
@@ -4770,7 +4792,7 @@ func (s *Server) startTaskChat(t *Task, turn taskChatTurn) (mode, reply string, 
 			var answer string
 			var turnErr error
 			defer func() {
-				s.finishTaskChat(t.ID, cancel)
+				s.finishTaskChat(busyKey, cancel)
 				if turn.Done != nil {
 					turn.Done(answer, turnErr)
 				}
@@ -4785,8 +4807,10 @@ func (s *Server) startTaskChat(t *Task, turn taskChatTurn) (mode, reply string, 
 			maTaskID, _ := strconv.ParseInt(t.ID, 10, 64)
 			resume := func() { s.reviveTask(t) } // an operator turn in the chat adds a goal → resumes the task like the console; the admission guards still refuse a settling or budget-exhausted task
 			// Splice the list of [absolute paths] of uploaded attachments into the message sent to the agent; it uses them to open files via Read/Bash.
-			// mainDir = the main agent's run directory (its CWD, tasks/<id>/main), the same call as chatUpload's target dir and the agent itself.
-			mainDir := agent.EnsureRunDir(s.m.dir, maTaskID, 0)
+			// mainDir = this segment's run directory (its CWD). Segment 0 stays
+			// tasks/<id>/main; a further segment has its own, so parallel main agents do
+			// not overwrite each other's files. chatUpload uses the same helper.
+			mainDir := agent.EnsureMainSegDir(s.m.dir, maTaskID, mainSeg)
 			agentMsg := composeAgentMessage(agentMessage, turn.Attachments, mainDir)
 			// Tag the turn for the target gate: the task, the "mainagent" lane and the approval scope.
 			gctx := intercept.WithTaskContext(ctx, t.ID, "mainagent", func(a db.Activity) {
@@ -4796,7 +4820,11 @@ func (s *Server) startTaskChat(t *Task, turn taskChatTurn) (mode, reply string, 
 			gctx = intercept.WithTargetScope(gctx, t.targetScope(intercept.DefaultTargetWaitBound))
 			gctx = s.engine.withTaskSandbox(gctx, t.ID)
 			s.engine.BeginLLMCall(t.ID)
-			out, err := ma.Chat(gctx, maTaskID, mainSeg, s.m.Assets(), t.Store, t.Goal, agentMsg, t.TargetGuard.Hooks(), emit, t.Notify, resume, t.NotifyGoal, t.NotifyHint)
+			// Wrap the target gate's hooks so a queued operator steer reaches this turn
+			// before its next tool call (no interruption, no lost work).
+			chatKey := taskChatBusyKey(t.ID, mainSeg)
+			steerHooks := mainSteerHooks{inner: t.TargetGuard.Hooks(), drain: func() []string { return s.drainMainSteer(chatKey) }}
+			out, err := ma.Chat(gctx, maTaskID, mainSeg, s.m.Assets(), t.Store, t.Goal, agentMsg, steerHooks, emit, t.Notify, resume, t.NotifyGoal, t.NotifyHint)
 			s.engine.EndLLMCall(t.ID)
 			answer = out
 			if err != nil {
@@ -4814,25 +4842,58 @@ func (s *Server) startTaskChat(t *Task, turn taskChatTurn) (mode, reply string, 
 	}
 	reply = s.fallbackChat(t, turn.Message)
 	s.engine.emitActivity(t, db.Activity{Worker: "mainagent", Kind: "text", Summary: reply, MainSeg: segPtr})
-	s.finishTaskChat(t.ID, cancel)
+	s.finishTaskChat(busyKey, cancel)
 	return "rule", reply, nil
 }
 
-func (s *Server) cancelTaskChat(taskID string, cause error) bool {
-	s.chatMu.Lock()
-	cancel := s.chatCancel[taskID]
-	if cancel != nil {
-		cancel(cause)
-	}
-	s.chatMu.Unlock()
-	return cancel != nil
+// taskChatBusyKey is the admission key of one main-agent conversation segment. Two
+// turns in the same segment are serialized (one transcript, one conversation); turns
+// in different segments of the same task run concurrently.
+func taskChatBusyKey(taskID string, seg int) string {
+	return "task-" + taskID + "-s" + strconv.Itoa(seg)
 }
 
-func (s *Server) finishTaskChat(taskID string, cancel context.CancelCauseFunc) {
+// taskChatBusyPrefix matches every segment key of one task, so a task-level action
+// (pause, delete, shutdown) can stop all of its main agents at once.
+func taskChatBusyPrefix(taskID string) string { return "task-" + taskID + "-s" }
+
+// cancelTaskChat cancels EVERY running main-agent turn of the task (pause, delete,
+// shutdown). cancelTaskChatSeg cancels one segment (its Stop button).
+func (s *Server) cancelTaskChat(taskID string, cause error) bool {
+	return s.cancelTaskChatWhere(taskID, -1, cause)
+}
+
+func (s *Server) cancelTaskChatSeg(taskID string, seg int, cause error) bool {
+	return s.cancelTaskChatWhere(taskID, seg, cause)
+}
+
+func (s *Server) cancelTaskChatWhere(taskID string, seg int, cause error) bool {
+	s.chatMu.Lock()
+	defer s.chatMu.Unlock()
+	cancelled := false
+	if seg >= 0 {
+		if cancel := s.chatCancel[taskChatBusyKey(taskID, seg)]; cancel != nil {
+			cancel(cause)
+			cancelled = true
+		}
+		return cancelled
+	}
+	prefix := taskChatBusyPrefix(taskID)
+	for key, cancel := range s.chatCancel {
+		if strings.HasPrefix(key, prefix) {
+			cancel(cause)
+			cancelled = true
+		}
+	}
+	return cancelled
+}
+
+func (s *Server) finishTaskChat(busyKey string, cancel context.CancelCauseFunc) {
+	s.clearMainSteer(busyKey)
 	cancel(agent.AbortChatTurnFinished)
 	s.chatMu.Lock()
-	delete(s.chatBusy, taskID)
-	delete(s.chatCancel, taskID)
+	delete(s.chatBusy, busyKey)
+	delete(s.chatCancel, busyKey)
 	s.chatMu.Unlock()
 }
 
@@ -4845,10 +4906,31 @@ func (s *Server) taskChatStatus(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusNotFound, "task not found")
 		return
 	}
+	// ?seg=<n>: report that segment only (the page shows one conversation at a time).
+	// Without it, report the newest segment, which is what a page without a segment
+	// selector is looking at.
+	seg := -1
+	if v, err := strconv.Atoi(r.URL.Query().Get("seg")); err == nil && v >= 0 {
+		seg = v
+	} else if t.Store != nil {
+		seg, _ = t.Store.CurrentMainSeg()
+	}
+	if seg < 0 {
+		seg = 0
+	}
 	s.chatMu.Lock()
-	running := s.chatBusy[t.ID]
+	running := s.chatBusy[taskChatBusyKey(t.ID, seg)]
+	// Which segments are running right now, so the UI can mark a background
+	// conversation as busy while the user looks at another one.
+	segBusy := map[string]bool{}
+	prefix := taskChatBusyPrefix(t.ID)
+	for key, busy := range s.chatBusy {
+		if busy && strings.HasPrefix(key, prefix) {
+			segBusy[strings.TrimPrefix(key, prefix)] = true
+		}
+	}
 	s.chatMu.Unlock()
-	writeJSON(w, http.StatusOK, map[string]bool{"running": running})
+	writeJSON(w, http.StatusOK, map[string]any{"running": running, "seg": seg, "running_segs": segBusy})
 }
 
 // stopChat aborts the in-flight main-agent turn for a task (manual stop button).
@@ -4860,7 +4942,15 @@ func (s *Server) stopChat(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 404, "task not found")
 		return
 	}
-	if !s.cancelTaskChat(t.ID, agent.AbortChatStoppedByUser) {
+	// ?seg=<n> stops that conversation only; without it, every main-agent turn of the
+	// task stops (the pre-segment behaviour).
+	stop := func() bool {
+		if v, err := strconv.Atoi(r.URL.Query().Get("seg")); err == nil && v >= 0 {
+			return s.cancelTaskChatSeg(t.ID, v, agent.AbortChatStoppedByUser)
+		}
+		return s.cancelTaskChat(t.ID, agent.AbortChatStoppedByUser)
+	}
+	if !stop() {
 		writeJSON(w, 200, map[string]any{"status": "idle"})
 		return
 	}

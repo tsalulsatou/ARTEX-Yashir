@@ -132,8 +132,10 @@ func (m *MainAgent) Chat(ctx context.Context, taskID int64, mainSeg int, as *db.
 	ctx = WithRunInfo(ctx, RunInfo{TaskID: taskID, ExplorationID: explorationID(ts)})
 	tools, def, cleanup := AugmentTools(ctx, "mainagent", base)
 	defer cleanup()
-	// the main run directory <workDir>/tasks/<taskID>/main, created up front.
-	mainDir := ensureRunDir(m.workDir, taskID, 0)
+	// the run directory of THIS conversation segment, created up front: segment 0 is
+	// <workDir>/tasks/<taskID>/main, a further segment gets its own directory so two
+	// main agents running at once never overwrite each other's files.
+	mainDir := EnsureMainSegDir(m.workDir, taskID, mainSeg)
 	ctx = intercept.WithReviewWorkingDirectory(ctx, mainDir)
 	system, boundary := deferredSystem(mainAgentSystem(goal, m.workDir, mainDir), def)
 	opts := agentcore.Options{

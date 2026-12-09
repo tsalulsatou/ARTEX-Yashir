@@ -48,6 +48,7 @@ import {
 } from "@/components/ui/alert-dialog";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
 import { InputGroup, InputGroupAddon, InputGroupButton } from "@/components/ui/input-group";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Spinner } from "@/components/ui/spinner";
@@ -482,7 +483,8 @@ export function SessionsTab({
   const sending = state.requests.send.pending;
   const stopping = state.requests.stop.pending;
   const workerMessageSending = state.requests.workerSend.pending;
-  const { controllingIntent, cancelIntent, cancelReason, deleteMode } = state.workerControl;
+  const [steering, setSteering] = React.useState(false);
+  const { controllingIntent, cancelIntent, cancelReason } = state.workerControl;
   const { sseLive, taskTokens, sessionTokens, llmResolutions } = state.taskStatus;
   const focusSession = React.useMemo<Session | undefined>(() => {
     const source = approvalFocus.state?.source;
@@ -512,6 +514,12 @@ export function SessionsTab({
   }, [taskId, focusSession]);
   const retainedSession = locatedSession?.taskId === taskId ? locatedSession.session : undefined;
   const activeId = focusSession?.id ?? selectedSessionId;
+  // The main-agent segment the selected conversation belongs to ("s-main-<seg>").
+  // Derived from the id because some effects above run before `active` exists.
+  const activeSeg = React.useMemo(() => {
+    const matched = /^s-main-(\d+)$/.exec(activeId);
+    return matched ? Number(matched[1]) : 0;
+  }, [activeId]);
   const fileInputRef = React.useRef<HTMLInputElement>(null);
 
   async function pickFiles(files: FileList | null) {
@@ -556,7 +564,7 @@ export function SessionsTab({
   }, []);
 
   const controlWorker = React.useCallback(
-    async (session: Session, action: "pause" | "resume" | "cancel", reason?: string, mode?: "soft" | "hard") => {
+    async (session: Session, action: "pause" | "resume" | "cancel", reason?: string) => {
       if (!session.intent_id || session.inherited || controllingIntent) return;
       if (action === "cancel" && !reason?.trim()) {
         toast.error(t("Please provide a deletion reason"));
@@ -564,15 +572,16 @@ export function SessionsTab({
       }
       dispatch({ type: "workerControlChanged", patch: { controllingIntent: session.intent_id } });
       try {
-        const res = await api.controlIntent(taskId, session.intent_id, action, reason, mode);
+        const res = await api.controlIntent(taskId, session.intent_id, action, reason);
         if (action === "pause") {
           patchIntentState(session.intent_id, "paused");
           toast.success(t("Worker #{id} paused", { id: session.intent_id }));
         } else if (action === "resume") {
           patchIntentState(session.intent_id, "open");
           toast.success(t("Worker #{id} resumed, waiting to be re-claimed", { id: session.intent_id }));
-        } else if (mode === "hard") {
-          // Hard delete: the intent and its exclusive downstream are physically removed; drop the row from the list.
+        } else {
+          // Deletion is always physical: the intent and its exclusive downstream are
+          // removed; drop the row from the list.
           patchIntentState(session.intent_id);
           const d = res.deleted;
           toast.success(
@@ -582,15 +591,6 @@ export function SessionsTab({
                   { id: session.intent_id, intents: d.intents, facts: d.facts, findings: d.findings },
                 )
               : t("Worker #{id} and its exclusive downstream were permanently deleted", { id: session.intent_id }),
-          );
-          dispatch({ type: "workerControlChanged", patch: { cancelReason: "" } });
-        } else {
-          // Soft delete: the intent is set to deleted with the reason recorded; nodes and output are kept.
-          patchIntentState(session.intent_id, "deleted");
-          toast.success(
-            t("Worker #{id} deleted (reason recorded; the planner will re-plan accordingly)", {
-              id: session.intent_id,
-            }),
           );
           dispatch({ type: "workerControlChanged", patch: { cancelReason: "" } });
         }
@@ -725,7 +725,7 @@ export function SessionsTab({
     const load = () => {
       const request = ++chatStatusRequestRef.current;
       return api
-        .chatStatus(taskId)
+        .chatStatus(taskId, activeSeg)
         .then(({ running }) => {
           if (alive && chatStatusRequestRef.current === request)
             dispatch({ type: "mainChanged", patch: { chatRunning: running } });
@@ -741,7 +741,9 @@ export function SessionsTab({
       alive = false;
       stopPolling();
     };
-  }, [taskId]);
+    // Per segment: switching conversation re-reads THAT segment's busy state, and
+    // another segment may be running at the same time.
+  }, [taskId, activeSeg]);
 
   React.useEffect(() => {
     let alive = true;
@@ -1349,13 +1351,85 @@ export function SessionsTab({
   function stop() {
     if (stopping) return;
     dispatch({ type: "request/started", key: "stop" });
-    void api.stopChat(taskId).finally(() => dispatch({ type: "request/finished", key: "stop" }));
+    void api.stopChat(taskId, active.seg ?? 0).finally(() => dispatch({ type: "request/finished", key: "stop" }));
+  }
+
+  // steerMain sends a course-correction to the turn that is running right now: the
+  // agent's next tool call is blocked and the message goes to the model, so nothing
+  // is stopped and no progress is lost. An idle conversation just takes a message.
+  function steerMain() {
+    const text = input.trim();
+    if (!text || steeringMain) return;
+    setSteeringMain(true);
+    api
+      .steerMainChat(taskId, text, active.seg ?? 0)
+      .then(() => {
+        dispatch({ type: "inputChanged", input: "" });
+        toast.success(t("Steering delivered; the main agent adjusts before its next step"));
+      })
+      .catch((e) => {
+        toast.error(t("Steer failed: {error}", { error: (e as Error).message }));
+      })
+      .finally(() => setSteeringMain(false));
+  }
+
+  const [steeringMain, setSteeringMain] = React.useState(false);
+  // Deleting a whole main-agent conversation (its rows + transcript). Held as the
+  // segment number so the dialog knows what it is about to remove.
+  const [deletingMain, setDeletingMain] = React.useState<number | null>(null);
+  const [deletingMainBusy, setDeletingMainBusy] = React.useState(false);
+
+  function deleteMainConversation(seg: number) {
+    if (deletingMainBusy) return;
+    setDeletingMainBusy(true);
+    api
+      .deleteMainSession(taskId, seg)
+      .then((res) => {
+        toast.success(t("Conversation deleted ({count} records)", { count: res.activities }));
+        if (res.warning) toast.warning(res.warning);
+        setDeletingMain(null);
+        // The deleted segment is gone; land on the original conversation.
+        dispatch({ type: "sessionSelected", id: mainSessionId(0) });
+      })
+      .catch((e) => toast.error(t("Delete failed: {error}", { error: (e as Error).message })))
+      .finally(() => setDeletingMainBusy(false));
+  }
+  const [plannerMessage, setPlannerMessage] = React.useState("");
+  const [steeringPlanner, setSteeringPlanner] = React.useState(false);
+
+  // messagePlanner behaves like a message to a Worker: a planning round that is
+  // running gets steered (before its next tool call), an idle planner is woken and
+  // starts a round with this text.
+  function messagePlanner() {
+    const text = plannerMessage.trim();
+    if (!text || steeringPlanner) return;
+    setSteeringPlanner(true);
+    api
+      .messagePlanner(taskId, text)
+      .then((res) => {
+        setPlannerMessage("");
+        toast.success(
+          res.delivered === "before_next_tool_call"
+            ? t("Steered the running round: the planner adjusts before its next tool call")
+            : t("Planner woken: it starts a round with this message"),
+        );
+      })
+      .catch((e) => {
+        toast.error(t("Steer failed: {error}", { error: (e as Error).message }));
+      })
+      .finally(() => setSteeringPlanner(false));
   }
 
   function send() {
     const text = input.trim();
     const atts = attachments;
     if (side.handleCommand(text, () => dispatch({ type: "inputChanged", input: "" }))) return;
+    // A running turn takes a steer instead of a new message: sending would be
+    // refused as busy, and stopping would throw the turn away.
+    if (mainBusy && text && atts.length === 0) {
+      steerMain();
+      return;
+    }
     if ((!text && atts.length === 0) || sending || mainBusy) return;
     // No optimistic echo: the backend persists+broadcasts the human turn before it
     // returns, so it streams back over SSE (worker="mainagent") with its real DB
@@ -1400,6 +1474,37 @@ export function SessionsTab({
         toast.error(t("Send failed: {error}", { error: (error as Error).message || t("please retry later") }));
       })
       .finally(() => dispatch({ type: "request/finished", key: "workerSend" }));
+  }
+
+  // steerWorker sends a course-correction to a RUNNING worker without interrupting
+  // it: the worker's next tool call is blocked and the message goes straight to the
+  // model, which re-plans. Nothing is paused and no progress is lost — that is the
+  // difference from "pause, then message".
+  function steerWorker() {
+    const intentId = active.intent_id;
+    const message = workerMessage.trim();
+    if (!intentId || active.inherited || active.status !== "running" || steering || !message) return;
+    if (workerMessageCharCount(message) > MAX_WORKER_MESSAGE_CHARS) {
+      toast.error(t("Messages cannot exceed {count} characters", { count: MAX_WORKER_MESSAGE_CHARS }));
+      return;
+    }
+    setSteering(true);
+    api
+      .steerIntent(taskId, intentId, message)
+      .then(() => {
+        dispatch({ type: "workerMessageSent" });
+        toast.success(
+          t("Steering delivered to Worker #{id}; it adjusts course before its next step", { id: intentId }),
+        );
+      })
+      .catch((error) => {
+        toast.error(
+          t("Steer failed: {error}", {
+            error: (error as Error).message || t("the Worker is not running anything right now"),
+          }),
+        );
+      })
+      .finally(() => setSteering(false));
   }
 
   const mainLoaded = !!store[currentMainKey]?.loaded;
@@ -1702,6 +1807,38 @@ export function SessionsTab({
                   </span>
                 )}
                 {isMain && <span>{t("Interactive")}</span>}
+                {active.role === "worker" && !active.inherited && active.status !== "deleted" && (
+                  <Tooltip>
+                    <TooltipTrigger asChild>
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        className="h-6 px-1.5"
+                        aria-label={t("Delete this Worker (intent)")}
+                        onClick={() => dispatch({ type: "workerControlChanged", patch: { cancelIntent: active } })}
+                      >
+                        <Trash2Icon className="size-3.5 text-red-500" />
+                      </Button>
+                    </TooltipTrigger>
+                    <TooltipContent>{t("Delete this Worker (intent)")}</TooltipContent>
+                  </Tooltip>
+                )}
+                {active.role === "mainagent" && (
+                  <Tooltip>
+                    <TooltipTrigger asChild>
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        className="h-6 px-1.5"
+                        aria-label={t("Delete this conversation")}
+                        onClick={() => setDeletingMain(active.seg ?? 0)}
+                      >
+                        <Trash2Icon className="size-3.5 text-red-500" />
+                      </Button>
+                    </TooltipTrigger>
+                    <TooltipContent>{t("Delete this conversation")}</TooltipContent>
+                  </Tooltip>
+                )}
               </div>
             </div>
             {(() => {
@@ -1905,7 +2042,13 @@ export function SessionsTab({
                     onKeyDown={(event) => {
                       if (!shouldSubmitOnKey(event, sendMode)) return;
                       event.preventDefault();
-                      sendWorkerChat();
+                      // A running worker accepts a non-interrupting steer; only a
+                      // paused one takes a message (which resumes it).
+                      if (active.status === "running" && !isBtwCommand(workerMessage)) {
+                        steerWorker();
+                      } else {
+                        sendWorkerChat();
+                      }
                     }}
                     disabled={workerMessageSending}
                     aria-invalid={workerMessageCharCount(workerMessage) > MAX_WORKER_MESSAGE_CHARS}
@@ -1926,21 +2069,37 @@ export function SessionsTab({
                       </InputGroupButton>
                     )}
                     {active.status === "running" ? (
-                      <InputGroupButton
-                        className="ml-auto"
-                        size="icon-xs"
-                        variant="destructive"
-                        onClick={() => void controlWorker(active, "pause")}
-                        disabled={controllingIntent === active.intent_id}
-                        title={t("Pause current worker")}
-                        aria-label={t("Pause current worker")}
-                      >
-                        {controllingIntent === active.intent_id ? (
-                          <Loader2Icon className="animate-spin" />
-                        ) : (
-                          <SquareIcon />
-                        )}
-                      </InputGroupButton>
+                      <>
+                        <InputGroupButton
+                          className="ml-auto"
+                          size="icon-xs"
+                          variant="default"
+                          onClick={steerWorker}
+                          disabled={
+                            steering ||
+                            !workerMessage.trim() ||
+                            workerMessageCharCount(workerMessage) > MAX_WORKER_MESSAGE_CHARS
+                          }
+                          title={t("Steer without interrupting: delivered before the worker's next step")}
+                          aria-label={t("Steer without interrupting")}
+                        >
+                          {steering ? <Loader2Icon className="animate-spin" /> : <ArrowUpIcon />}
+                        </InputGroupButton>
+                        <InputGroupButton
+                          size="icon-xs"
+                          variant="destructive"
+                          onClick={() => void controlWorker(active, "pause")}
+                          disabled={controllingIntent === active.intent_id}
+                          title={t("Pause current worker")}
+                          aria-label={t("Pause current worker")}
+                        >
+                          {controllingIntent === active.intent_id ? (
+                            <Loader2Icon className="animate-spin" />
+                          ) : (
+                            <SquareIcon />
+                          )}
+                        </InputGroupButton>
+                      </>
                     ) : (
                       <>
                         <InputGroupButton
@@ -1977,6 +2136,30 @@ export function SessionsTab({
                   </InputGroupAddon>
                 </InputGroup>
               </div>
+            ) : active.role === "planner" ? (
+              <div className="flex items-center gap-2 border-t p-3">
+                <Input
+                  className="h-8 flex-1 text-sm"
+                  aria-label={t("Message the planner")}
+                  placeholder={t("Message the planner: it wakes up and plans with this")}
+                  value={plannerMessage}
+                  onChange={(e) => setPlannerMessage(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (!shouldSubmitOnKey(e, sendMode)) return;
+                    e.preventDefault();
+                    messagePlanner();
+                  }}
+                  disabled={steeringPlanner}
+                />
+                <Button
+                  size="sm"
+                  variant="outline"
+                  disabled={steeringPlanner || !plannerMessage.trim()}
+                  onClick={messagePlanner}
+                >
+                  {t("Send")}
+                </Button>
+              </div>
             ) : (
               <div className="flex items-center border-t px-4 py-2">
                 <TodoPopover
@@ -1987,6 +2170,29 @@ export function SessionsTab({
             )}
           </div>
         </SideQuestionWorkspace>
+        <AlertDialog open={deletingMain !== null} onOpenChange={(open) => !open && setDeletingMain(null)}>
+          <AlertDialogContent className="max-w-[min(32rem,calc(100vw-2rem))]">
+            <AlertDialogHeader>
+              <AlertDialogTitle>
+                {t("Delete main-agent conversation #{n}?", { n: (deletingMain ?? 0) + 1 })}
+              </AlertDialogTitle>
+              <AlertDialogDescription>
+                {t(
+                  "The conversation's messages and its stored transcript are deleted. The task, its graph and the other conversations are untouched. This cannot be undone.",
+                )}
+              </AlertDialogDescription>
+            </AlertDialogHeader>
+            <AlertDialogFooter>
+              <AlertDialogCancel>{t("Cancel")}</AlertDialogCancel>
+              <AlertDialogAction
+                disabled={deletingMainBusy}
+                onClick={() => deletingMain !== null && deleteMainConversation(deletingMain)}
+              >
+                {deletingMainBusy ? <Spinner /> : t("Delete")}
+              </AlertDialogAction>
+            </AlertDialogFooter>
+          </AlertDialogContent>
+        </AlertDialog>
         <AlertDialog
           open={cancelIntent !== null}
           onOpenChange={(open) => {
@@ -1999,44 +2205,14 @@ export function SessionsTab({
             <AlertDialogHeader>
               <AlertDialogTitle>{t("Delete Worker #{id}?", { id: cancelIntent?.intent_id ?? "" })}</AlertDialogTitle>
               <AlertDialogDescription className="break-words whitespace-normal">
-                {deleteMode === "hard"
-                  ? boldMarkup(
-                      t(
-                        "**Hard delete** physically removes this intent and the downstream nodes **supported solely by it** (cascading to the leaves to avoid orphaned data); shared nodes, goals, and the task's root facts are kept. **This action is irreversible.** The planner is notified of the deletion and re-plans accordingly.",
-                      ),
-                    )
-                  : boldMarkup(
-                      t(
-                        '**Soft delete** marks the intent as "deleted" and records the reason; the intent node, execution records, registered facts, and findings **are all kept**. The planner receives "intent deleted by user + reason" and re-plans accordingly.',
-                      ),
-                    )}
+                {boldMarkup(
+                  t(
+                    "**This deletes the intent and its downstream nodes supported solely by it** (cascading to the leaves to avoid orphaned data); shared nodes, goals, and the task's root facts are kept. **The action is irreversible.** The planner is told what was deleted and why, and re-plans accordingly.",
+                  ),
+                )}
               </AlertDialogDescription>
             </AlertDialogHeader>
             <div className="grid gap-3 py-1">
-              <div className="grid grid-cols-2 gap-2">
-                <button
-                  type="button"
-                  onClick={() => dispatch({ type: "workerControlChanged", patch: { deleteMode: "soft" } })}
-                  className={cn(
-                    "rounded-md border px-3 py-2 text-left text-sm transition-colors",
-                    deleteMode === "soft" ? "border-primary bg-primary/5" : "hover:bg-accent",
-                  )}
-                >
-                  <div className="font-medium">{t("Soft delete")}</div>
-                  <div className="text-xs text-muted-foreground">{t("Data kept, traceable")}</div>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => dispatch({ type: "workerControlChanged", patch: { deleteMode: "hard" } })}
-                  className={cn(
-                    "rounded-md border px-3 py-2 text-left text-sm transition-colors",
-                    deleteMode === "hard" ? "border-destructive bg-destructive/5" : "hover:bg-accent",
-                  )}
-                >
-                  <div className="font-medium">{t("Hard delete")}</div>
-                  <div className="text-xs text-muted-foreground">{t("Cascade removal, irreversible")}</div>
-                </button>
-              </div>
               <div className="grid gap-2">
                 <label htmlFor="cancel-reason" className="text-sm font-medium">
                   {t("Deletion reason (required)")}
@@ -2058,10 +2234,10 @@ export function SessionsTab({
               <AlertDialogAction
                 variant="destructive"
                 disabled={!cancelIntent || controllingIntent !== null || !cancelReason.trim()}
-                onClick={() => cancelIntent && void controlWorker(cancelIntent, "cancel", cancelReason, deleteMode)}
+                onClick={() => cancelIntent && void controlWorker(cancelIntent, "cancel", cancelReason)}
               >
                 {controllingIntent ? <Loader2Icon className="animate-spin" /> : <Trash2Icon />}
-                {deleteMode === "hard" ? t("Delete permanently") : t("Confirm delete")}
+                {t("Delete permanently")}
               </AlertDialogAction>
             </AlertDialogFooter>
           </AlertDialogContent>

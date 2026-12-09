@@ -16,10 +16,11 @@ import (
 const maxBatchControlIDs = 100
 
 type taskControlResult struct {
-	ID     string `json:"id"`
-	Paused bool   `json:"paused"`
-	Queued bool   `json:"queued"`
-	Status string `json:"status"`
+	ID            string `json:"id"`
+	Paused        bool   `json:"paused"`
+	Queued        bool   `json:"queued"`
+	PlannerPaused bool   `json:"planner_paused"`
+	Status        string `json:"status"`
 }
 
 type intentControlResult struct {
@@ -186,10 +187,41 @@ func (s *Server) applyTaskControlWithCause(t *Task, action string, pauseCause er
 		s.engine.ResumePlanning(t)
 		out.Queued = lifecycle.Queued
 		out.Status = map[bool]string{true: "queued", false: "running"}[lifecycle.Queued]
+	case "pause_planner":
+		// Planner-only hold: no new planning rounds, no intent dispatch, no
+		// completion judgement — but running workers keep going. Used for stages
+		// that must run serially, or when the planner keeps dispatching work that
+		// collides with itself.
+		if s.engine.IsDeleting(t.ID) {
+			return out, fmt.Errorf("task is being deleted, control unavailable")
+		}
+		if s.engine.IsPlannerHeld(t.ID) {
+			return out, fmt.Errorf("planner is already paused")
+		}
+		s.engine.HoldPlanner(t.ID)
+		out.PlannerPaused = true
+		out.Status = s.resolvedTaskStatus(t)
+		_, _ = t.Store.AppendActivity(db.Activity{Worker: "system", Kind: "system",
+			Summary: "Operator paused planner dispatch: no new intents will be dispatched and completion will not be judged until it is resumed; running workers continue"})
+	case "resume_planner":
+		if s.engine.IsDeleting(t.ID) {
+			return out, fmt.Errorf("task is being deleted, control unavailable")
+		}
+		if !s.engine.IsPlannerHeld(t.ID) {
+			return out, fmt.Errorf("planner is not paused")
+		}
+		s.engine.ReleasePlanner(t)
+		out.PlannerPaused = false
+		out.Status = s.resolvedTaskStatus(t)
+		_, _ = t.Store.AppendActivity(db.Activity{Worker: "system", Kind: "system",
+			Summary: "Operator resumed planner dispatch: the next planning round considers everything that happened while it was paused"})
 	default:
-		return out, fmt.Errorf("action must be pause|resume|resume_planning")
+		return out, fmt.Errorf("action must be pause|resume|resume_planning|pause_planner|resume_planner")
 	}
-	slog.Info("[task] task state changed", "task_id", t.ID, "action", map[string]string{"pause": "paused", "resume": "resumed", "resume_planning": "planning resumed"}[action])
+	slog.Info("[task] task state changed", "task_id", t.ID, "action", map[string]string{
+		"pause": "paused", "resume": "resumed", "resume_planning": "planning resumed",
+		"pause_planner": "planner paused", "resume_planner": "planner resumed",
+	}[action])
 	return out, nil
 }
 
@@ -207,7 +239,7 @@ func intentSummaryOf(n *db.Node) string {
 	return ""
 }
 
-func (s *Server) applyIntentControl(ctx context.Context, t *Task, iid int64, action, reason, mode string) (intentControlResult, error) {
+func (s *Server) applyIntentControl(ctx context.Context, t *Task, iid int64, action, reason string) (intentControlResult, error) {
 	out := intentControlResult{ID: iid}
 	node, err := t.Store.GetNode(iid)
 	if err != nil {
@@ -251,14 +283,15 @@ func (s *Server) applyIntentControl(ctx context.Context, t *Task, iid int64, act
 		t.Notify()
 		out.State = "open"
 	case "cancel":
-		// Deletion supports two modes:
-		//   soft (default, soft delete): the intent moves to state='deleted', the deletion
-		//     reason goes into the delete_reason field; the intent node and all outputs/lineage are kept, and no extra fact is hung on the graph.
-		//   hard (hard delete): physically deletes the intent and the exclusive descendants "supported only by it" (cascading to leaves),
-		//     avoiding orphaned data; shared nodes, goals, and the task root fact are kept.
-		// Both modes use the cancelled trigger to inform the planner (intent content + deletion reason) so it can replan accordingly.
-		if node.State != "running" && node.State != "paused" && node.State != "open" {
-			return out, fmt.Errorf("only open/running/paused intents can be deleted")
+		// Deletion is always physical: the intent and the nodes supported solely by it
+		// (cascading to the leaves, so no orphans are left) are removed; shared nodes,
+		// goals and the task's root fact are kept. The cancelled trigger tells the
+		// planner what went away and why, so it can re-plan.
+		// Any intent can be deleted, whatever it is doing: an operator may want to drop
+		// a finished one to clean the graph, or an exhausted one that will never run
+		// again. Only a running worker has to be stopped first.
+		if node.State == db.StateIntentDeleted {
+			return out, fmt.Errorf("intent is already deleted")
 		}
 		reason = strings.TrimSpace(reason)
 		if reason == "" {
@@ -270,23 +303,14 @@ func (s *Server) applyIntentControl(ctx context.Context, t *Task, iid int64, act
 			}
 		}
 		summary := intentSummaryOf(node)
-		if mode == "hard" {
-			cleanup, err := t.Store.CancelIntent(iid)
-			if err != nil {
-				return out, err
-			}
-			s.cancelWorkerSide(t.ID, t.ExpID, iid)
-			t.NotifyCancelled(iid, summary, reason)
-			out.Deleted = &cleanup
-			out.State = "" // node deleted; the frontend removes it from the list via Deleted
-		} else {
-			if _, err := t.Store.SoftDeleteIntent(iid, reason); err != nil {
-				return out, err
-			}
-			s.cancelWorkerSide(t.ID, t.ExpID, iid)
-			t.NotifyCancelled(iid, summary, reason)
-			out.State = db.StateIntentDeleted
+		cleanup, err := t.Store.CancelIntent(iid)
+		if err != nil {
+			return out, err
 		}
+		s.cancelWorkerSide(t.ID, t.ExpID, iid)
+		t.NotifyCancelled(iid, summary, reason)
+		out.Deleted = &cleanup
+		out.State = "" // node deleted; the frontend removes it from the list via Deleted
 	default:
 		return out, fmt.Errorf("action must be pause|resume|cancel")
 	}

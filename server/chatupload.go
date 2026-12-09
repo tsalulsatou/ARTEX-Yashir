@@ -90,7 +90,13 @@ func (s *Server) chatUpload(w http.ResponseWriter, r *http.Request) {
 		}
 		defer s.engine.decInflight(id)
 		taskID, _ := strconv.ParseInt(t.ID, 10, 64)
-		base = agent.EnsureRunDir(s.m.dir, taskID, 0)
+		// ?seg=<n>: uploads go to THAT conversation's run directory, so two main
+		// agents working in parallel never share an uploads/ directory.
+		seg := 0
+		if v, err := strconv.Atoi(r.URL.Query().Get("seg")); err == nil && v > 0 {
+			seg = v
+		}
+		base = agent.EnsureMainSegDir(s.m.dir, taskID, seg)
 	} else if sub == "sessions" {
 		base = agent.EnsureSessionDir(s.m.dir, id)
 	}

@@ -246,8 +246,8 @@ func TestCancelChatThenWaitTaskQuiescent(t *testing.T) {
 	chatCtx, chatCancel := context.WithCancelCause(context.Background())
 	s := &Server{
 		engine:     e,
-		chatBusy:   map[string]bool{"7": true},
-		chatCancel: map[string]context.CancelCauseFunc{"7": chatCancel},
+		chatBusy:   map[string]bool{taskChatBusyKey("7", 0): true},
+		chatCancel: map[string]context.CancelCauseFunc{taskChatBusyKey("7", 0): chatCancel},
 	}
 	if !e.beginTaskOperation("7") {
 		t.Fatal("task operation should be admitted")
@@ -259,7 +259,7 @@ func TestCancelChatThenWaitTaskQuiescent(t *testing.T) {
 		<-chatCtx.Done()
 		close(cancelObserved)
 		<-releaseChat
-		s.finishTaskChat("7", chatCancel)
+		s.finishTaskChat(taskChatBusyKey("7", 0), chatCancel)
 	}()
 	if !s.cancelTaskChat("7", agent.AbortTaskDeleted) {
 		t.Fatal("expected active chat to be cancelled")
@@ -291,7 +291,7 @@ func TestCancelChatThenWaitTaskQuiescent(t *testing.T) {
 func TestWaitTaskQuiescentHonorsContext(t *testing.T) {
 	s := &Server{
 		engine:     NewEngine(nil),
-		chatBusy:   map[string]bool{"9": true},
+		chatBusy:   map[string]bool{taskChatBusyKey("9", 0): true},
 		chatCancel: map[string]context.CancelCauseFunc{},
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
@@ -305,7 +305,7 @@ func TestTaskChatStatusUsesAuthoritativeBusyState(t *testing.T) {
 	m := &Manager{tasks: map[string]*Task{"7": {ID: "7"}}}
 	s := &Server{
 		m:          m,
-		chatBusy:   map[string]bool{"7": true},
+		chatBusy:   map[string]bool{taskChatBusyKey("7", 0): true},
 		chatCancel: map[string]context.CancelCauseFunc{},
 	}
 	req := httptest.NewRequest(http.MethodGet, "/api/tasks/7/chat/status", nil)

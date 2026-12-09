@@ -414,6 +414,24 @@ func EnsureRunDir(base string, taskID, intentID int64) string {
 	return ensureRunDir(base, taskID, intentID)
 }
 
+// EnsureMainSegDir is the run directory of one main-agent conversation segment.
+// Segment 0 keeps the historical <base>/tasks/<id>/main so existing transcripts and
+// uploads stay where they are; a further segment gets its own directory, so two
+// main agents running at the same time never write over each other's files.
+func EnsureMainSegDir(base string, taskID int64, seg int) string {
+	dir := filepath.Join(base, "tasks", strconv.FormatInt(taskID, 10), MainSegDirName(seg))
+	makeRunDir(base, dir)
+	return dir
+}
+
+// MainSegDirName is the run-directory leaf of a main-agent segment.
+func MainSegDirName(seg int) string {
+	if seg <= 0 {
+		return mainRunDirName
+	}
+	return mainRunDirName + "-s" + strconv.Itoa(seg)
+}
+
 // EnsureSessionDir creates the chat run directory <base>/sessions/<sessionID> the
 // way ensureRunDir creates a task one, and returns it.
 func EnsureSessionDir(base, sessionID string) string {

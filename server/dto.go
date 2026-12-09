@@ -49,6 +49,10 @@ type TaskDTO struct {
 	LastActivity       int64              `json:"last_activity_unix"` // unix seconds of the last activity (0 if none)
 	Paused             bool               `json:"paused"`
 	Queued             bool               `json:"queued"`
+	// PlannerPaused reports the operator's planner-only hold: no new planning
+	// rounds, running workers continue. Written by the API callers that have the
+	// engine; taskDTO itself is engine-free.
+	PlannerPaused      bool               `json:"planner_paused"`
 	Tokens             TokenTotalDTO      `json:"tokens"` // whole-task token consumption
 	GoalsTotal         int                `json:"goals_total"`
 	GoalsMet           int                `json:"goals_met"`

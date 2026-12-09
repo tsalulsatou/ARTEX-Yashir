@@ -21,6 +21,7 @@ export interface Task {
   last_activity_unix?: number; // unix seconds of the last activity (0/undef if none)
   paused?: boolean;
   queued?: boolean;
+  planner_paused?: boolean; // operator paused planner dispatch only; running workers continue
   active?: boolean;
   in_flight?: number;
   findings?: { critical: number; high: number; medium: number; low: number }; // registered vulnerability counts (bucketed by severity)
@@ -420,6 +421,32 @@ export interface Company {
 // ---- Exploration graph (per task) ----
 export type ExploreKind = "task" | "begin" | "goal" | "intent" | "fact" | "finding" | "hint" | "digest";
 export type GoalState = "open" | "met" | "abandoned";
+// A fact node as the operator edits it (GET/POST/PATCH /tasks/{id}/facts).
+export type TaskFact = {
+  id: number;
+  state: string;
+  origin?: string;
+  summary: string;
+  detail?: string;
+  evidence?: string;
+  confidence?: string;
+  source?: string;
+  provenance?: string;
+  intent_id?: number;
+  deleted_by_human?: boolean;
+  created_at: string;
+  asset_ids?: number[];
+};
+
+// A strategic hint as the operator edits it (GET/POST/PATCH /tasks/{id}/hints).
+export type TaskHint = {
+  id: number;
+  state: string;
+  origin?: string;
+  text: string;
+  created_at: string;
+};
+
 export type IntentState = "open" | "running" | "paused" | "done" | "blocked" | "exhausted" | "stopped";
 export type FindingState = "confirmed" | "dismissed";
 export type HintState = "active" | "consumed";

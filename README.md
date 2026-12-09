@@ -25,6 +25,36 @@ and every finding stays bound to the assets and HTTP traffic that prove it.
 
 ---
 
+## 本 fork 的改进（相对上游 `BaaRai/ARTEX`）
+
+> 基于上游 `76f81256` 的一次性改动集，全部围绕**「人怎么更好地控制这套自动化」**。上游的隔离层、
+> 沙箱、egress、target gate、kill switch 一行未动（`git diff` 为空），没有新增数据库迁移。
+
+**人类实时控制（都不打断正在跑的工作）**
+- **steer 执行器**：`POST /api/tasks/{id}/intents/{iid}/steer` —— 下一次工具调用被拦下、指令回给模型重新决策，不暂停、不丢进度。与"先暂停再发消息"分开。
+- **steer 主智能体**：`POST /api/tasks/{id}/chat/steer` —— 仅在该会话段有正在跑的一轮时可用；输入框在忙碌时回车即为 steer。
+- **planner 消息**：`POST /api/tasks/{id}/planner/message` —— 和给 worker 发消息一致：**有轮在跑就 steer，没有就唤醒它开一轮**；终态/暂停/派发暂停/无 goal/无 LLM 都会明确拒绝并说明原因。
+- **暂停派发**：`pause_planner` / `resume_planner` —— 只停规划器（不再派发、不判定完成），执行器继续跑完；适合必须串行的阶段。
+
+**图谱的人工编辑**
+- fact / hint 的增删改端点（origin = `human`），任务概览里新增「事实与提示」卡片。
+- 人工 fact 可**绑定到某个 intent**（写入 `intent --yields--> fact`，链路可追溯），也可以留作任务级事实。
+- 删除规则：**没有任何关联的 fact 直接物理删除**；承载派生关系的 fact 保留节点、清空内容并标记 `deleted_by_human`，链路不断。hint 一律物理删除。任务根 fact 不可删除。
+
+**并行与清理**
+- **同一任务的多个 main agent 会话可并行**：准入/取消按 `(task, seg)` 分键，同段仍串行；每段独立运行目录（段 0 仍是 `tasks/<id>/main`），上传也跟随分段。
+- **任意删除**：intent 在任意状态都可删除（物理删除，级联仅由它支撑的下游）；main agent 会话可整段删除（activity 行 + 段落行 + 落盘 transcript/noa 归档）。按钮在会话面板右上角。
+
+**planner 的事实血缘**
+- `record_fact` 进入 planner 工具集，并明确要求它**自己选择**：传 `intent_id` 绑定到产出它的 intent，或不传、记为无血缘的任务级事实（后者不能证明目标，但可被直接删除）。
+
+**安装**
+- 仍是上游的两档（All-Docker / 本地构建），本地档生成的 `run-local.sh` 会带上 `ARTEX_SANDBOX=off` + `ARTEX_ALLOW_UNISOLATED=1`，因此非 root 主机上也能正常启动。
+
+**验证**：`go build ./...`、`go vet ./...` 干净；`server`/`db`/`agent`/`cmd` 全量测试通过（含新增的 fact/hint、planner 消息、段删除、并发准入用例）；`tsc --noEmit`、`test:i18n`、biome 通过。
+
+---
+
 ARTEX is a self-hosted, LLM-driven penetration testing platform. It is not a chat wrapper around
 a scanner: a planner splits a goal into intents, workers execute them with real tools, and the
 results are written back into **two linked graphs**: one for what you know about the target, one

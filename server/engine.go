@@ -114,6 +114,7 @@ type Engine struct {
 	// while it is unchanged and work is still in flight.
 	goalFP       sync.Map // taskID -> string (sorted open-goal ids joined)
 	paused       sync.Map // taskID -> bool, user-paused (planner + workers idle but loops alive)
+	planHold     sync.Map // taskID -> bool, operator held the PLANNER only: no new planning round runs, running workers keep going
 	deleting     sync.Map // taskID -> bool, delete barrier (no new task-owned writes)
 	killDataDir  string
 	killExecPriv ExecPrivilege
@@ -150,6 +151,17 @@ type Engine struct {
 	// the message to the model (blocking that call) so it re-plans — no kill needed.
 	steerMu  sync.Mutex
 	steerBox map[int64][]string
+
+	// plannerSteer queues operator instructions for THIS task's planner: the next
+	// planning round injects them into its input, and a round already running gets
+	// them before its next tool call (plannerMessageHooks). Keyed by task id because a
+	// planning round belongs to the task, not to one intent.
+	plannerMsgMu  sync.Mutex
+	plannerMsgBox map[string][]string
+	// plannerBusy marks a task whose planning round is in flight RIGHT NOW. It is what
+	// separates "steer the round that is running" from "wake the planner up": the
+	// operator's message takes the same path either way, but the delivery differs.
+	plannerBusy sync.Map
 
 	plannerRound sync.Map // taskID -> int, planner round counter (for UI round separators)
 
@@ -508,6 +520,37 @@ func (e *Engine) IsPaused(taskID string) bool {
 	return ok && v.(bool)
 }
 
+// HoldPlanner stops new planning rounds for a task without pausing anything else:
+// running workers finish their intents, no new intents are dispatched, and the
+// planner does not judge completion while it is held. This is the operator's
+// "stop dispatching for a while" switch for stages that must run serially or that
+// the planner keeps mis-dispatching.
+func (e *Engine) HoldPlanner(taskID string) {
+	e.planHold.Store(taskID, true)
+}
+
+// ReleasePlanner lifts a planner hold and nudges one planning round, so the
+// triggers accumulated while held are considered immediately.
+func (e *Engine) ReleasePlanner(t *Task) {
+	if t == nil {
+		return
+	}
+	// LoadAndDelete: releasing something that is not held is a no-op, so a double
+	// release cannot queue a spurious planning round.
+	if _, held := e.planHold.LoadAndDelete(t.ID); !held {
+		return
+	}
+	if !e.IsPaused(t.ID) && !e.IsDeleting(t.ID) {
+		t.Notify()
+	}
+}
+
+// IsPlannerHeld reports whether the operator held this task's planner.
+func (e *Engine) IsPlannerHeld(taskID string) bool {
+	v, ok := e.planHold.Load(taskID)
+	return ok && v.(bool)
+}
+
 // Started reports whether the engine loops are running for a task.
 func (e *Engine) Started(taskID string) bool {
 	_, ok := e.started.Load(taskID)
@@ -553,7 +596,7 @@ func NewEngine(m *Manager) *Engine {
 	enableLocalKillSubreaper()
 	return &Engine{m: m, debounce: 800 * time.Millisecond, bc: NewBroadcaster(),
 		execCancel: map[string]context.CancelCauseFunc{}, execCtx: map[string]context.Context{},
-		work: map[int64]*workExecution{}, steerBox: map[int64][]string{},
+		work: map[int64]*workExecution{}, steerBox: map[int64][]string{}, plannerMsgBox: map[string][]string{},
 		runtimes: map[string]*taskRuntime{}}
 }
 
@@ -683,6 +726,112 @@ func (e *Engine) drainSteer(intentID int64) (string, bool) {
 		e.steerBox[intentID] = q[1:]
 	}
 	return msg, true
+}
+
+// maxPlannerMessages bounds the operator's queued messages for one task, so a
+// planner that never plans again (held, paused, no LLM) cannot grow the queue
+// without limit.
+const maxPlannerMessages = 20
+
+// QueuePlannerMessage hands the planner an operator message and wakes it, the way a
+// message wakes a paused worker or an idle main agent: the planner runs a round with
+// this text as input, and a round already in flight receives it before its next tool
+// call. Nothing is interrupted — the planner re-reads the message and decides what to
+// do with the work already dispatched.
+func (e *Engine) QueuePlannerMessage(taskID, msg string) (delivery string, err error) {
+	msg = strings.TrimSpace(msg)
+	if msg == "" {
+		return "", fmt.Errorf("message must not be empty")
+	}
+	if taskID == "" {
+		return "", fmt.Errorf("task id is required")
+	}
+	e.plannerMsgMu.Lock()
+	q := e.plannerMsgBox[taskID]
+	if len(q) >= maxPlannerMessages {
+		e.plannerMsgMu.Unlock()
+		return "", fmt.Errorf("%d messages are already queued for this planner; wait for the next round", len(q))
+	}
+	e.plannerMsgBox[taskID] = append(q, msg)
+	delivery = plannerDeliveryWake
+	if e.IsPlannerBusy(taskID) {
+		delivery = plannerDeliverySteer
+	}
+	e.plannerMsgMu.Unlock()
+	// Wake an idle planner now instead of waiting for the next heartbeat or trigger;
+	// with a round in flight the same Notify just queues the next one, which the
+	// running round's hook makes unnecessary-but-harmless.
+	if e.m != nil {
+		if t, ok := e.m.Task(taskID); ok {
+			t.Notify()
+		}
+	}
+	return delivery, nil
+}
+
+// The two ways an operator message reaches the planner.
+const (
+	plannerDeliverySteer = "before_next_tool_call" // a planning round is running: steer it
+	plannerDeliveryWake  = "next_round"            // the planner is idle: wake it with this message
+)
+
+// SetPlannerBusy records whether a planning round is in flight for this task.
+func (e *Engine) SetPlannerBusy(taskID string, busy bool) {
+	if busy {
+		e.plannerBusy.Store(taskID, true)
+		return
+	}
+	e.plannerBusy.Delete(taskID)
+}
+
+// IsPlannerBusy reports whether a planning round is running right now.
+func (e *Engine) IsPlannerBusy(taskID string) bool {
+	v, ok := e.plannerBusy.Load(taskID)
+	return ok && v.(bool)
+}
+
+// drainPlannerMessages returns and clears the messages queued for this task.
+func (e *Engine) drainPlannerMessages(taskID string) []string {
+	e.plannerMsgMu.Lock()
+	defer e.plannerMsgMu.Unlock()
+	q := e.plannerMsgBox[taskID]
+	if len(q) == 0 {
+		return nil
+	}
+	delete(e.plannerMsgBox, taskID)
+	return q
+}
+
+// plannerMessageHooks delivers queued operator messages to a RUNNING planning round:
+// the next tool call is blocked and the message goes back to the model, which
+// re-plans. With an empty queue the guard behaves exactly as before.
+type plannerMessageHooks struct {
+	inner harness.HookRunner
+	drain func() []string
+}
+
+func (h plannerMessageHooks) PreToolUse(ctx context.Context, name string, input []byte) (bool, string, []byte) {
+	if notes := h.drain(); len(notes) > 0 {
+		return true, "[Operator message, received just now] " + strings.Join(notes, "\n---\n") +
+			"\n(Act on it before continuing: adjust this round's direction or stop dispatching work that conflicts with it. The tool call was not executed.)", nil
+	}
+	if h.inner != nil {
+		return h.inner.PreToolUse(ctx, name, input)
+	}
+	return false, "", nil
+}
+
+func (h plannerMessageHooks) PostToolUse(ctx context.Context, name string, input, result []byte, isErr bool) {
+	if h.inner != nil {
+		h.inner.PostToolUse(ctx, name, input, result, isErr)
+	}
+}
+
+func (h plannerMessageHooks) Stop(ctx context.Context, messages []llm.Message) (bool, []string, string) {
+	if h.inner != nil {
+		return h.inner.Stop(ctx, messages)
+	}
+	return false, nil, ""
 }
 
 // steerHooks wraps the guard's hook runner so the planner can steer a running work:
@@ -1120,6 +1269,13 @@ func (e *Engine) plannerLoop(ctx context.Context, t *Task) {
 		if e.IsPaused(t.ID) {
 			return // user-paused: don't plan
 		}
+		// Operator held the planner (workers keep running). Placed before the
+		// goalless/terminal/settling branches on purpose: while held, the planner
+		// must not judge completion or land the task in done behind the operator's
+		// back. Triggers are not drained, so the round after a release sees them.
+		if e.IsPlannerHeld(t.ID) {
+			return
+		}
 		if e.IsDeleting(t.ID) {
 			return
 		}
@@ -1203,8 +1359,22 @@ func (e *Engine) plannerLoop(ctx context.Context, t *Task) {
 		taskIDInt, _ := strconv.ParseInt(t.ID, 10, 64)
 		pctx := e.withTaskSandbox(e.budgetRoundCtx(e.plannerGateContext(ectx, t, intercept.DefaultTargetWaitBound), t, false), t.ID)
 		resets := t.planResets.Load()
+		// Operator messages queued while the planner was asleep or busy: delivered at
+		// the start of this round, and (through the hook wrapper) before the next tool call.
+		if notes := e.drainPlannerMessages(t.ID); len(notes) > 0 {
+			pctx = agent.WithOperatorNotes(pctx, notes)
+			e.emitActivity(t, db.Activity{Worker: "planner", Kind: "user",
+				Summary: "Operator message: " + strings.Join(notes, " / ")})
+		}
+		plannerHooks := plannerMessageHooks{inner: t.TargetGuard.Hooks(), drain: func() []string { return e.drainPlannerMessages(t.ID) }}
 		e.BeginLLMCall(t.ID)
-		met, reason, err := planner.Plan(pctx, taskIDInt, e.m.assets, t.Store, t.Goal, triggers, t.TargetGuard.Hooks(), emit)
+		e.SetPlannerBusy(t.ID, true)
+		met, reason, err := func() (met bool, reason string, err error) {
+			// Cleared even if the round panics: a stuck "busy" would make every later
+			// operator message claim it steered a round that is not running.
+			defer e.SetPlannerBusy(t.ID, false)
+			return planner.Plan(pctx, taskIDInt, e.m.assets, t.Store, t.Goal, triggers, plannerHooks, emit)
+		}()
 		e.EndLLMCall(t.ID)
 		lastRoundEnd = time.Now()
 		// A Resume during this round cleared the recovery state, and the

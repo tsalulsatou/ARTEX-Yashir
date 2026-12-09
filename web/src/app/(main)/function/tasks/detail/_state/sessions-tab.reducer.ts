@@ -111,7 +111,6 @@ export type WorkerControlState = {
   cancelIntent: Session | null;
   cancelReason: string;
   // Delete mode: soft = soft delete (default, sets deleted + records the reason, keeps data) | hard = hard delete (cascade-removes exclusive descendants).
-  deleteMode: "soft" | "hard";
 };
 
 /** Polled/streamed task-wide status. */
@@ -225,7 +224,7 @@ export function initSessionsTabState(mainId: string): SessionsTabState {
     },
     composer: { input: "", attachments: [] },
     workerChat: { message: "", requestId: "" },
-    workerControl: { controllingIntent: null, cancelIntent: null, cancelReason: "", deleteMode: "soft" },
+    workerControl: { controllingIntent: null, cancelIntent: null, cancelReason: "" },
     taskStatus: { sseLive: false, taskTokens: null, sessionTokens: {}, llmResolutions: null },
     requests: createRequests(["createMain", "upload", "send", "stop", "workerSend"]),
     tick: 0,
@@ -520,7 +519,7 @@ export function sessionsTabReducer(state: SessionsTabState, action: SessionsTabA
     case "cancelDialogClosed":
       return {
         ...state,
-        workerControl: { ...state.workerControl, cancelIntent: null, cancelReason: "", deleteMode: "soft" },
+        workerControl: { ...state.workerControl, cancelIntent: null, cancelReason: "" },
       };
 
     case "taskStatusChanged":
