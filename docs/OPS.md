@@ -16,16 +16,16 @@ The `--profile build-only` build is required: `artex-worker` and `artex-egress-p
 build-only services the runner instantiates per task, and a plain `docker compose up -d --build`
 skips them (the first task then fails with `No such image: artex-egress-proxy:local`, #900).
 
-Open `http://localhost:8787`. The first visit to `/setup` asks for the one-time setup
+Open `http://localhost:5210`. The first visit to `/setup` asks for the one-time setup
 token printed at startup (`[auth] no admin password is set. Setup token for the /setup
 page: ...` in `server/auth.go`).
 
 From source (no embedded UI):
 
 ```bash
-go run ./cmd/artex                       # backend only, 127.0.0.1:8787
+go run ./cmd/artex                       # backend only, 127.0.0.1:5210
 cd web && npm run dev                    # UI on :5173, /api proxied to the backend
-# or: ./dev.sh                           # both, plus the traffic proxy on :8788
+# or: ./dev.sh                           # both, plus the traffic proxy on :5211
 ```
 
 The process prints one `[config] snapshot {...}` line at startup. It is the authoritative

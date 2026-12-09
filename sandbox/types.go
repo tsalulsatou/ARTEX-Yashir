@@ -26,8 +26,8 @@ const (
 	BackendDocker     = "docker"
 	BackendKubernetes = "kubernetes"
 
-	DefaultRunnerURL     = "http://artex-runner:8789"
-	DefaultRunnerAddr    = ":8789"
+	DefaultRunnerURL     = "http://artex-runner:5212"
+	DefaultRunnerAddr    = ":5212"
 	DefaultWorkerImage   = "artex-worker:local"
 	DefaultProxyImage    = "artex-egress-proxy:local"
 	DefaultWorkspaceRoot = "/app/data/tasks"

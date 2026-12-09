@@ -10,7 +10,7 @@ The example unit uses these defaults; replace them if your host uses different p
 - System user and group (`<artex-user>`): `artex` (non-root).
 - PostgreSQL service unit (`<pg-unit>`): distribution-specific — for example `postgresql.service` on RHEL/Fedora/Arch or `postgresql@<pg-version>-<pg-cluster>.service` on Debian/Ubuntu (where `<pg-version>/<pg-cluster>` comes from `pg_lsclusters`, such as `18/main`).
 - Configuration: `<install-dir>/config.json`, ignored by Git, owner-only mode `0600`.
-- Web UI: `http://127.0.0.1:8787`; recording proxy: `127.0.0.1:8788`.
+- Web UI: `http://127.0.0.1:5210`; recording proxy: `127.0.0.1:5211`.
 - Example unit file: `docs/examples/artex.service`; installed at `/etc/systemd/system/artex.service`.
 - Python 3.11 or later for custom Python tools: they run with `-P`, which 3.10 and older reject. The shipped Docker images already use 3.11 and 3.12.
 
@@ -98,13 +98,13 @@ For example, set `<pg-unit>` to `postgresql.service` on RHEL/Fedora/Arch, or to 
 
 ### Enable and start
 
-If ARTEX is running outside `systemd`, identify its PID/executable and send that verified process `SIGTERM`. Wait for shutdown and release of ports `8787` and `8788` before enabling the service:
+If ARTEX is running outside `systemd`, identify its PID/executable and send that verified process `SIGTERM`. Wait for shutdown and release of ports `5210` and `5211` before enabling the service:
 
 ```bash
-ss -ltnp '( sport = :8787 or sport = :8788 )'
+ss -ltnp '( sport = :5210 or sport = :5211 )'
 sudo systemctl enable --now artex.service
 systemctl status artex.service --no-pager
-curl --fail --silent --show-error http://127.0.0.1:8787/api/health
+curl --fail --silent --show-error http://127.0.0.1:5210/api/health
 ```
 
 The unit runs `/opt/artex/artex` directly without an extra supervisor script. It starts after `network.target`, restarts on failure after five seconds, allows 30 seconds for graceful shutdown, logs to the journal, and uses `UMask=0002` (rather than `0077`, which would block group writes in a root-run deployment where executor privilege drop sets umask `002` for the executor group; sensitive files such as `config.json`, `keys/jwt.key`, and `keys/secret.key` are protected explicitly with `0600`/`0700` permissions). Five starts within 60 seconds trigger the start limit.
@@ -124,7 +124,7 @@ A Linux server that runs as root with the privilege drop on (the Docker image) i
 
 ## Web setup
 
-On a new database, visit `http://127.0.0.1:8787/setup`, provide the one-time setup token from the private startup log or journal (`journalctl -u artex.service`), and choose a unique password of at least 12 characters. The username is `ARTEX`. Store the password in your password manager rather than in a plaintext file on disk.
+On a new database, visit `http://127.0.0.1:5210/setup`, provide the one-time setup token from the private startup log or journal (`journalctl -u artex.service`), and choose a unique password of at least 12 characters. The username is `ARTEX`. Store the password in your password manager rather than in a plaintext file on disk.
 
 ## Reboot persistence verification (example)
 
@@ -149,8 +149,8 @@ cd /opt/artex
 python3 -c 'import json; from pathlib import Path; old=json.loads(Path("data/reboot-verification-baseline.json").read_text())["boot_id"]; new=Path("/proc/sys/kernel/random/boot_id").read_text().strip(); print("PASS: a reboot occurred" if old != new else "FAIL: no reboot occurred"); raise SystemExit(0 if old != new else 1)'
 systemctl is-enabled artex.service
 systemctl is-active <pg-unit> artex.service
-curl --fail --silent --show-error http://127.0.0.1:8787/api/health
-python3 -c 'import json, urllib.request; r=json.load(urllib.request.urlopen("http://127.0.0.1:8787/api/auth/status", timeout=5)); print("Authentication initialized:", r.get("initialized")); raise SystemExit(0 if r.get("initialized") else 1)'
+curl --fail --silent --show-error http://127.0.0.1:5210/api/health
+python3 -c 'import json, urllib.request; r=json.load(urllib.request.urlopen("http://127.0.0.1:5210/api/auth/status", timeout=5)); print("Authentication initialized:", r.get("initialized")); raise SystemExit(0 if r.get("initialized") else 1)'
 systemctl show artex.service --no-pager -p ActiveState -p SubState -p MainPID -p ActiveEnterTimestamp
 ```
 
@@ -178,7 +178,7 @@ journalctl -b -u artex.service --no-pager
 journalctl -u artex.service -f
 ```
 
-Treat journal output as potentially sensitive; never share unredacted setup tokens or credentials. If startup fails, check PostgreSQL status, database settings and permissions on `<install-dir>/config.json`, `<install-dir>/data`, and `<install-dir>/keys`, occupied ports (`8787`/`8788`), and the journal. After a PostgreSQL dependency failure, restart ARTEX explicitly once the database is healthy. To recover from the start limit:
+Treat journal output as potentially sensitive; never share unredacted setup tokens or credentials. If startup fails, check PostgreSQL status, database settings and permissions on `<install-dir>/config.json`, `<install-dir>/data`, and `<install-dir>/keys`, occupied ports (`5210`/`5211`), and the journal. After a PostgreSQL dependency failure, restart ARTEX explicitly once the database is healthy. To recover from the start limit:
 
 ```bash
 sudo systemctl reset-failed artex.service

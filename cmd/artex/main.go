@@ -109,9 +109,9 @@ func flagWasSet(name string) bool {
 
 func run() int {
 	var (
-		addr    = flag.String("addr", "127.0.0.1:8787", "HTTP listen address")
+		addr    = flag.String("addr", "127.0.0.1:5210", "HTTP listen address")
 		dataDir = flag.String("data", filepath.Join(config.BaseDir(), "data"), "runtime data directory: traffic index, task files, transcripts (default: data/ next to the executable)")
-		proxy   = flag.String("proxy", "127.0.0.1:8788", "traffic recording proxy address (empty to disable)")
+		proxy   = flag.String("proxy", "127.0.0.1:5211", "traffic recording proxy address (empty to disable)")
 		// Identity of every agent process (Bash, the shell, custom tools, MCP stdio).
 		// A negative uid turns the drop off; 0 (root) is refused.
 		execUID = flag.Int("exec-uid", server.DefaultExecUID, "uid that agent processes run as (Bash, shell, custom tools, MCP stdio); -1 turns the drop off")

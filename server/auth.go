@@ -711,7 +711,7 @@ func hostWithPort(host, scheme string) string {
 
 // loopbackOrigin reports whether the Origin and the request target are both
 // loopback names, on any port. `next dev` serves the console on :3000 and opens
-// the live streams directly against the Go backend on :8787, which is a
+// the live streams directly against the Go backend on :5210, which is a
 // cross-origin request that the strict same-origin policy refuses. Only cors()
 // uses this.
 func loopbackOrigin(r *http.Request) bool {

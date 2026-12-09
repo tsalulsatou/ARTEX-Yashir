@@ -296,7 +296,7 @@ install_docker(){
   "${COMPOSE_CMD[@]}" --profile build-only build artex-worker artex-egress-proxy
   info "starting..."
   "${COMPOSE_CMD[@]}" up -d
-  ok "started → http://localhost:8787"
+  ok "started → http://localhost:5210"
   info "view logs: ${COMPOSE_CMD[*]} logs -f artex"
 }
 

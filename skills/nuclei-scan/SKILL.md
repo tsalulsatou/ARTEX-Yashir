@@ -41,7 +41,7 @@ discovery. nuclei tells you *where to look*; it does not confirm a vulnerability
    host to an outside server. Enable OAST only with a self-hosted `-iserver` the program
    explicitly permits.
 5. **The recording proxy stays on.** nuclei inherits `HTTP_PROXY` / `HTTPS_PROXY` → the
-   recording proxy (`:8788`) and the CA from the worker environment, so every request and
+   recording proxy (`:5211`) and the CA from the worker environment, so every request and
    response it sends is **traced and bindable as evidence**. Do **not** pass `-proxy` to
    bypass it, unset the proxy env, or strip the CA. Uncaptured traffic cannot back a finding.
 6. **Rate control.** Keep `-rl` (requests/second) within the program's limit; lower `-c`

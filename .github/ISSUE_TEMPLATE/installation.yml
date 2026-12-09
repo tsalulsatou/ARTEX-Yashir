@@ -74,7 +74,7 @@ body:
     id: health
     attributes:
       label: Health check from the Docker host
-      description: Output of curl -sS http://127.0.0.1:8787/api/health
+      description: Output of curl -sS http://127.0.0.1:5210/api/health
       render: shell
   - type: checkboxes
     id: checks

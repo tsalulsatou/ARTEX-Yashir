@@ -9,7 +9,7 @@ from disposable per-task **worker** containers (`artex-worker:local`).
 1. **`artex` (panel)**: API, UI, DB-only tools (`report_finding`, `insert_assets`,
    `record_fact`). Never mounts `/var/run/docker.sock` and never executes agent
    commands locally when `ARTEX_SANDBOX=required` (default).
-2. **`artex-runner` (`:8789` on internal `runner-net`)**: The **only** service
+2. **`artex-runner` (`:5212` on internal `runner-net`)**: The **only** service
    mounting an engine socket. The host side comes from `ARTEX_DOCKER_SOCK` (default
    `/var/run/docker.sock`, set automatically for rootless Podman), and it is always
    mounted at `/var/run/docker.sock` inside the runner so that path is the only one

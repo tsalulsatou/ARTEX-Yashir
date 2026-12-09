@@ -17,7 +17,7 @@ curl -X POST \
   -H "Authorization: Bearer $TOKEN" \
   -H "Content-Type: application/json" \
   --data-binary @capture.har \
-  http://127.0.0.1:8787/api/traffic/import/har
+  http://127.0.0.1:5210/api/traffic/import/har
 ```
 
 The Traffic page also provides an **Import HAR** file picker (with the same 32 MiB limit) that reads a `.har` / `.json` file, posts it to this endpoint, displays loading/error state and a count summary, and refreshes the table.

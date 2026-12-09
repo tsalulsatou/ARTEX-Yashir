@@ -24,7 +24,7 @@ add it later in the UI.
   existing database.
 - An Anthropic or OpenAI compatible API key for exploration. It can be set in `.env` or later in
   **System, LLM**.
-- Ports 8787 (console) and 8788 (recording proxy) free on the host.
+- Ports 5210 (console) and 5211 (recording proxy) free on the host.
 
 ## Option 1: one-click script, recommended
 
@@ -37,7 +37,7 @@ cd ARTEX
 Choose **1) all-Docker**. The script creates `.env`, starts the stack and prints the URL. It can
 also install Docker on supported Linux distributions.
 
-Open <http://localhost:8787>. On the first visit, `/setup` asks for the one-time setup token printed
+Open <http://localhost:5210>. On the first visit, `/setup` asks for the one-time setup token printed
 at startup:
 
 ```bash
@@ -62,18 +62,18 @@ The two build commands are both needed: `artex-worker` and `artex-egress-proxy` 
 services the runner instantiates per task, and a plain `docker compose up -d --build` skips them
 (the first task then fails with `No such image: artex-egress-proxy:local`, #900).
 
-Open <http://localhost:8787>, paste the setup token, then choose the console password.
+Open <http://localhost:5210>, paste the setup token, then choose the console password.
 
 Check the stack:
 
 ```bash
 docker compose ps
-docker compose port artex 8787
-curl -sS http://127.0.0.1:8787/api/health
+docker compose port artex 5210
+curl -sS http://127.0.0.1:5210/api/health
 ```
 
 `/api/health` answers `{"ok":true}` without a session. `docker compose port` should show
-`127.0.0.1:8787`.
+`127.0.0.1:5210`.
 
 ### Docker Desktop on Windows and macOS
 
@@ -99,10 +99,10 @@ The console binds `127.0.0.1` by default. To reach it from Windows when ARTEX ru
 remote server, or from another host, either keep the loopback binding and use a tunnel:
 
 ```bash
-ssh -L 8787:127.0.0.1:8787 user@server
+ssh -L 5210:127.0.0.1:5210 user@server
 ```
 
-then open <http://localhost:8787> on your machine, or expose it deliberately:
+then open <http://localhost:5210> on your machine, or expose it deliberately:
 
 ```bash
 # .env
@@ -125,12 +125,12 @@ not the console afterwards.
 
 ## Troubleshooting
 
-### `http://localhost:8787` does not answer
+### `http://localhost:5210` does not answer
 
 1. `docker compose ps` must show `postgres` and `artex` as running, not restarting.
-2. `docker compose port artex 8787` must show a mapping. If it prints nothing, you started the wrong
+2. `docker compose port artex 5210` must show a mapping. If it prints nothing, you started the wrong
    Compose file or an override removed the ports.
-3. `curl -sS http://127.0.0.1:8787/api/health` on the Docker host. If it returns `{"ok":true}`, ARTEX
+3. `curl -sS http://127.0.0.1:5210/api/health` on the Docker host. If it returns `{"ok":true}`, ARTEX
    is up and the problem is networking or the browser.
 4. Read the startup log: `docker compose logs --tail=120 artex`. Do not share the setup token.
 5. If the browser is not on the Docker host, see [Access from another machine](#access-from-another-machine).
@@ -185,10 +185,10 @@ use the official Docker image, which includes bash. Restart ARTEX after the fix.
 --tags --always --dirty` or `git rev-parse HEAD` in the checkout it was built from. If the checkout is
 gone, the image ID and build date are the only remaining identifiers.
 
-### Port 8787 or 8788 is already allocated
+### Port 5210 or 5211 is already allocated
 
-Stop the process using the port (`ss -ltnp | grep 8787`) or change the host side of the mapping in
-`docker-compose.yml`. The container side stays 8787.
+Stop the process using the port (`ss -ltnp | grep 5210`) or change the host side of the mapping in
+`docker-compose.yml`. The container side stays 5210.
 
 ### I lost the setup token
 

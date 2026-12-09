@@ -93,7 +93,7 @@ instantiates them per task from the Docker socket, and a plain `docker compose u
 does not build them, so the first task of a fresh install would fail with
 `No such image: artex-egress-proxy:local` (#900).
 
-Open **http://localhost:8787**. On the first visit `/setup` asks for the one-time setup token
+Open **http://localhost:5210**. On the first visit `/setup` asks for the one-time setup token
 printed at startup:
 
 ```bash
@@ -265,7 +265,7 @@ worker remains confined to the intent it claimed.
 
 ### Evidence, not chat logs
 
-- **Recording MITM proxy** (`:8788`) with a generated CA: every Bash/HTTP tool call is traced, and
+- **Recording MITM proxy** (`:5211`) with a generated CA: every Bash/HTTP tool call is traced, and
   request/response evidence can be bound to a finding.
 - **Browser extension** (`extension/`) for authenticated targets: log in once (captcha, email OTP,
   2FA included), capture the session, and the requests/responses land in the same traffic store.
@@ -406,7 +406,7 @@ The script detects or installs Docker, then offers **① all-Docker** (writes `.
 panel, runner and sandbox images, starts the stack) or **② local build and run** (generates
 `config.json`, builds the embedded binary, starts it).
 
-Open **http://localhost:8787**; `/setup` asks for the one-time setup token printed at startup
+Open **http://localhost:5210**; `/setup` asks for the one-time setup token printed at startup
 (`docker compose logs artex | grep "Setup token"`).
 
 The UI listens on `127.0.0.1` by default. To reach it from another machine (or from Windows when
@@ -424,7 +424,7 @@ cp .env.example .env            # set POSTGRES_PASSWORD, optionally ANTHROPIC_AP
 docker compose build artex artex-runner
 docker compose --profile build-only build artex-worker artex-egress-proxy
 docker compose up -d
-# → http://localhost:8787
+# → http://localhost:5210
 ```
 
 The two build commands are both needed: `artex-worker` and `artex-egress-proxy` are build-only
@@ -454,8 +454,8 @@ docker pull ghcr.io/baarai/artex:latest
 mkdir -p data keys
 docker run -d --name artex \
   --security-opt no-new-privileges:true \
-  -p 127.0.0.1:8787:8787 \
-  -p 127.0.0.1:8788:8788 \
+  -p 127.0.0.1:5210:5210 \
+  -p 127.0.0.1:5211:5211 \
   -e ARTEX_PG_HOST=host.docker.internal \
   -e ARTEX_PG_PORT=5432 \
   -e ARTEX_PG_USER=artex \
@@ -466,7 +466,7 @@ docker run -d --name artex \
   -v "$PWD/data:/app/data" \
   -v "$PWD/keys:/app/keys" \
   ghcr.io/baarai/artex:latest
-# → http://localhost:8787  (docker logs artex | grep "Setup token")
+# → http://localhost:5210  (docker logs artex | grep "Setup token")
 ```
 
 In `docker-compose.yml` and `docker-compose.ghcr.yml`, `POSTGRES_PASSWORD` is passed to ARTEX as
@@ -497,7 +497,7 @@ docker compose -f docker-compose.ghcr.yml --profile build-only pull
 # --profile build-only also pulls artex-worker and artex-egress-proxy. The runner
 # starts them per task; without them the stack looks healthy but the first task fails.
 docker compose -f docker-compose.ghcr.yml up -d
-# → http://localhost:8787  (docker compose -f docker-compose.ghcr.yml logs artex | grep "Setup token")
+# → http://localhost:5210  (docker compose -f docker-compose.ghcr.yml logs artex | grep "Setup token")
 ```
 
 Update the stack without a git checkout:
@@ -599,7 +599,7 @@ contains `artex`, `start.sh` (`start.bat` on Windows), `skills/` and `config.exa
 
 ```bash
 cp config.example.json config.json   # fill in the database connection
-./start.sh                           # → http://localhost:8787
+./start.sh                           # → http://localhost:5210
 ```
 
 Start with `start.sh` / `start.bat`, not `./artex`: it is a daemon script that restarts the process
@@ -774,7 +774,7 @@ Chat, goal decomposition, and side questions are stored on the same task and are
 The per-worker average is not restored (usage rows have no run boundary), so the estimate starts
 from the defaults until a worker finishes in this process.
 
-**Common flags**: `./start.sh -addr :8787 -proxy :8788` (`-addr` frontend/API, `-proxy` traffic
+**Common flags**: `./start.sh -addr :5210 -proxy :5211` (`-addr` frontend/API, `-proxy` traffic
 recording proxy).
 
 ### External PostgreSQL
@@ -824,8 +824,8 @@ services:
       # ARTEX_PG_DSN: ${ARTEX_PG_DSN}
       ARTEX_JWT_KEY_DIR: /app/keys
     ports:
-      - "${ARTEX_BIND_ADDR:-127.0.0.1}:8787:8787"
-      - "127.0.0.1:8788:8788"
+      - "${ARTEX_BIND_ADDR:-127.0.0.1}:5210:5210"
+      - "127.0.0.1:5211:5211"
     volumes:
       - ./data:/app/data
       - ./keys:/app/keys
@@ -843,9 +843,9 @@ offload cold task archives to object storage.
 
 ### Reverse proxy deployment (HTTPS / exposing only 443)
 
-The frontend, API and SSE stream share port 8787 (the binary listens on `127.0.0.1:8787` by
+The frontend, API and SSE stream share port 5210 (the binary listens on `127.0.0.1:5210` by
 default; the Docker container publishes on `127.0.0.1`), and the activity stream is same-origin by
-default, so **no `NEXT_PUBLIC_SSE_BASE` is needed**: expose 443 and keep 8787 internal.
+default, so **no `NEXT_PUBLIC_SSE_BASE` is needed**: expose 443 and keep 5210 internal.
 
 SSE keeps a long-lived connection with continuous pushes, so the proxy **must disable buffering**;
 otherwise the browser connects but never receives events.
@@ -873,7 +873,7 @@ server {
         client_max_body_size 513m;
         proxy_request_buffering off;
 
-        proxy_pass http://127.0.0.1:8787;
+        proxy_pass http://127.0.0.1:5210;
         proxy_set_header Host $host;
         proxy_set_header X-Forwarded-Proto $scheme;
         proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
@@ -1088,7 +1088,7 @@ CGO_ENABLED=0 go build -tags embedui -o artex ./cmd/artex
 ## Development
 
 ```bash
-./dev.sh    # backend(:8787) + traffic proxy(:8788) + frontend next dev(:5173) → http://localhost:5173
+./dev.sh    # backend(:5210) + traffic proxy(:5211) + frontend next dev(:5173) → http://localhost:5173
 ```
 
 - Backend: `go run ./cmd/artex` (without `-tags embedui`, the frontend is not embedded)

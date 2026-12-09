@@ -9,7 +9,7 @@
 # Security boundary:
 # - artex (panel): holds DB credentials, keys, LLM keys; never mounts docker.sock;
 #   routes every agent execution to artex-runner over internal runner-net.
-# - artex-runner: ONLY service mounting /var/run/docker.sock; listens on :8789 on
+# - artex-runner: ONLY service mounting /var/run/docker.sock; listens on :5212 on
 #   runner-net only; requires Authorization: Bearer $ARTEX_RUNNER_TOKEN.
 # - artex-worker / artex-egress-proxy: built via compose, instantiated per task by
 #   artex-runner on an isolated internal: true network artex-task-<id>.
@@ -23,7 +23,7 @@ services:
         condition: service_healthy
     environment:
       ARTEX_SANDBOX: ${ARTEX_SANDBOX:-required}
-      ARTEX_RUNNER_URL: ${ARTEX_RUNNER_URL:-http://artex-runner:8789}
+      ARTEX_RUNNER_URL: ${ARTEX_RUNNER_URL:-http://artex-runner:5212}
       ARTEX_RUNNER_TOKEN: ${ARTEX_RUNNER_TOKEN:?Please set ARTEX_RUNNER_TOKEN in .env}
 
   artex-runner:
@@ -53,7 +53,7 @@ services:
       ARTEX_EGRESS_NET: ${ARTEX_EGRESS_NET:-egress-net}
       ARTEX_TASK_DNS: ${ARTEX_TASK_DNS:-}
     healthcheck:
-      test: ["CMD-SHELL", "curl -fsS -H \"Authorization: Bearer $$ARTEX_RUNNER_TOKEN\" http://127.0.0.1:8789/v1/health"]
+      test: ["CMD-SHELL", "curl -fsS -H \"Authorization: Bearer $$ARTEX_RUNNER_TOKEN\" http://127.0.0.1:5212/v1/health"]
       interval: 5s
       timeout: 3s
       retries: 10
