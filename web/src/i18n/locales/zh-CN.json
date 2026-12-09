@@ -2909,5 +2909,6 @@
   "Delete main-agent conversation #{n}?": "删除主智能体会话 #{n}？",
   "The conversation's messages and its stored transcript are deleted. The task, its graph and the other conversations are untouched. This cannot be undone.": "该会话的消息与已保存的对话记录会被删除；任务、图谱和其它会话不受影响。此操作不可撤销。",
   "Conversation deleted ({count} records)": "会话已删除（{count} 条记录）",
-  "**This deletes the intent and its downstream nodes supported solely by it** (cascading to the leaves to avoid orphaned data); shared nodes, goals, and the task's root facts are kept. **The action is irreversible.** The planner is told what was deleted and why, and re-plans accordingly.": "**将删除该意图以及仅由它支撑的下游节点**（级联到叶子，避免留下孤儿数据）；共享节点、目标与任务根事实会保留。**此操作不可撤销。** 规划器会收到被删除的内容与原因，并据此重新规划。"
+  "**This deletes the intent and its downstream nodes supported solely by it** (cascading to the leaves to avoid orphaned data); shared nodes, goals, and the task's root facts are kept. **The action is irreversible.** The planner is told what was deleted and why, and re-plans accordingly.": "**将删除该意图以及仅由它支撑的下游节点**（级联到叶子，避免留下孤儿数据）；共享节点、目标与任务根事实会保留。**此操作不可撤销。** 规划器会收到被删除的内容与原因，并据此重新规划。",
+  "ARTEX-Yashir — Autonomous Penetration Testing Console": "ARTEX-Yashir — 自主渗透测试控制台"
 }
