@@ -43,6 +43,12 @@ func TestNetworkAccessDeniedDoesNotCreateApprovalRequest(t *testing.T) {
 	}
 }
 
+func (s *networkScopeRecorder) AddOperatorScope(id int64, kind, value, reason string) (db.TaskScope, error) {
+	r := db.TaskScope{TaskID: id, Kind: kind, Domain: value, Reason: reason, Source: "manual", ApprovedByOperator: true}
+	s.rows = append(s.rows, r)
+	return r, s.err
+}
+
 func (s *networkScopeRecorder) AddAgentScope(id int64, kind, value, reason, source string) (db.TaskScope, error) {
 	r := db.TaskScope{TaskID: id, Kind: kind, Domain: value, Reason: reason, Source: source}
 	s.rows = append(s.rows, r)
@@ -144,10 +150,12 @@ func TestNetworkAccessUnavailablePolicyDoesNotRequest(t *testing.T) {
 			t.Fatal(res.Flatten())
 		}
 	}
+	// Without a sandbox there is no per-task egress gate to satisfy: the
+	// declaration is trivially true, and nothing is recorded.
 	SetSandboxExecutor(nil)
 	res, _ := declareNetworkAccess(t.Context(), 7, store, input)
-	if !res.IsError || len(store.rows) != 0 {
-		t.Fatal("unavailable policy created request", res.Flatten())
+	if res.IsError || len(store.rows) != 0 || !strings.Contains(res.Flatten(), `"in_scope"`) {
+		t.Fatalf("no-sandbox declaration = %s (rows %d)", res.Flatten(), len(store.rows))
 	}
 }
 

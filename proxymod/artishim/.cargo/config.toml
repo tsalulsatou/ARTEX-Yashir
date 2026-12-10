@@ -1,0 +1,6 @@
+# Go's cgo linker rejects the LLVM bitcode Rust embeds for LTO.
+[build]
+rustflags = ["-C", "embed-bitcode=no"]
+
+[profile.release]
+lto = false

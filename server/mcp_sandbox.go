@@ -62,6 +62,7 @@ func (c *taskMCPClient) request(ctx context.Context, req sandbox.MCPRequest) (sa
 	}
 	req.Server, req.TimeoutMS = c.name, c.timeout
 	req.ScopeDomains, req.ScopeCIDRs = info.ScopeDomains, info.ScopeCIDRs
+	req.UpstreamProxy = info.UpstreamProxy
 	out, err := c.runner.MCP(ctx, c.taskID, req)
 	if ctx.Err() != nil {
 		return out, ctx.Err()

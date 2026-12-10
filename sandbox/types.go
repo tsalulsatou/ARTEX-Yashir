@@ -80,6 +80,12 @@ type ExecRequest struct {
 	Env          map[string]string `json:"env,omitempty"`
 	ScopeDomains []string          `json:"scope_domains,omitempty"`
 	ScopeCIDRs   []string          `json:"scope_cidrs,omitempty"`
+	// UpstreamProxy chains this task's egress through another proxy
+	// (socks5:// or http://host:port). The panel sets it to its built-in proxy
+	// module, so a task's bash follows the same topology as panel-side dials.
+	// The scope check still runs first: the upstream only carries the pinned
+	// destination out.
+	UpstreamProxy string `json:"upstream_proxy,omitempty"`
 
 	// droppedScope holds the scope entries ValidateExecRequest dropped as
 	// invalid, for the runner's log.

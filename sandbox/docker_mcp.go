@@ -41,7 +41,7 @@ func (b *DockerBackend) MCP(ctx context.Context, taskID string, req MCPRequest) 
 	}
 	epoch := tc.mcpEpoch
 	b.mu.Unlock()
-	if _, err := b.ensureTaskState(ctx, tc, req.ScopeDomains, req.ScopeCIDRs, &epoch); err != nil {
+	if _, err := b.ensureTaskState(ctx, tc, req.ScopeDomains, req.ScopeCIDRs, req.UpstreamProxy, &epoch); err != nil {
 		return out, err
 	}
 	tc.cleanupMu.Lock()

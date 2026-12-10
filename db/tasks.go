@@ -276,13 +276,14 @@ VALUES ($1, 'fact', $2, 0, 'origin', 'system')`, expID, string(originPayload)); 
 		rotate = *opts.LLMRotate
 	}
 	t.LLMRotate = rotate
-	hasScope := len(opts.CompanyIDs) > 0 || len(opts.InterceptRules) > 0
 	targetGateOptOut := false
 	if opts.TargetGate != nil {
 		t.TargetGate = *opts.TargetGate
 		targetGateOptOut = !*opts.TargetGate
 	} else {
-		t.TargetGate = hasScope
+		// Default off: a declared target does not need a human approval. The
+		// caller passes an explicit true to opt a task back into the gate.
+		t.TargetGate = false
 	}
 	if err := tx.QueryRow(`
 INSERT INTO tasks(name, category_id, description, goal, exploration_id, llm_profile_id, active_llm_profile_id, timeout_seconds, plan_heartbeat_seconds, plan_quiet_mode, coverage_enabled, llm_rotate, target_gate, target_gate_opt_out)

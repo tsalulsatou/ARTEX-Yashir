@@ -86,9 +86,15 @@ func TestSecurityStartupWarnings(t *testing.T) {
 	out := captureLog(t, func() {
 		LogSecurityStartupWarnings(SecurityPostureCheck{EgressMode: "monitor", UngatedActiveTasks: 2, TargetGateOptedOut: true})
 	})
-	for _, want := range []string{"SECURITY POSTURE WARNING", "EGRESS ENFORCEMENT IS OFF", "EGRESS_MODE=monitor", "TARGET GATE IS OFF ON 2 UNFINISHED TASK(S) AT STARTUP", "TARGET GATE IS OFF BY EXPLICIT OPT-OUT AT STARTUP"} {
+	for _, want := range []string{"SECURITY POSTURE WARNING", "EGRESS ENFORCEMENT IS OFF", "EGRESS_MODE=monitor"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("startup warning output missing %q:\n%s", want, out)
+		}
+	}
+	// An ungated task is the default posture now, so it is not a warning.
+	for _, unwanted := range []string{"TARGET GATE IS OFF"} {
+		if strings.Contains(out, unwanted) {
+			t.Errorf("startup warning still reports the default posture as a problem (%q):\n%s", unwanted, out)
 		}
 	}
 	if strings.Contains(out, "arbitrary hosts") {

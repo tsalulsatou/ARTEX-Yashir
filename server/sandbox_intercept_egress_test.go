@@ -16,6 +16,7 @@ import (
 // looked for an "ip" kind that the rule tables never store, so a task scoped
 // to one address could not reach it from the sandbox.
 func TestSandboxEgressFromTaskAllowRules(t *testing.T) {
+	denyByDefaultEgress(t)
 	dsn := strings.TrimSpace(os.Getenv("ARTEX_PG_DSN"))
 	if dsn == "" {
 		t.Skip("ARTEX_PG_DSN not set")

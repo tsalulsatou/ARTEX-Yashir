@@ -41,11 +41,12 @@ func TestTargetGatePostureCountsCurrentUnfinishedTasks(t *testing.T) {
 	implicit := create("implicit off", TaskCreateOptions{})
 	check("implicit off", 1, 0)
 
-	// A scoped task defaults to gate-on and does not change either count.
+	// A scoped task defaults to gate-off (default-pass posture), so it adds to
+	// the ungated count.
 	create("scoped on", TaskCreateOptions{InterceptRules: []TaskInterceptRuleInput{{
 		Kind: "exact_domain", Pattern: "posture.example.com", Action: "allow", Enabled: true,
 	}}})
-	check("default on", 1, 0)
+	check("scoped off by default", 2, 0)
 
 	off, on := false, true
 	explicit := create("scoped explicit off", TaskCreateOptions{
@@ -54,49 +55,49 @@ func TestTargetGatePostureCountsCurrentUnfinishedTasks(t *testing.T) {
 			Kind: "exact_domain", Pattern: "opted-out.example.com", Action: "allow", Enabled: true,
 		}},
 	})
-	check("explicit off", 2, 1)
+	check("explicit off", 3, 1)
 	if err := d.SetPaused(implicit.ID, true); err != nil {
 		t.Fatal(err)
 	}
 	if err := d.Enqueue(explicit.ID, "bootstrap"); err != nil {
 		t.Fatal(err)
 	}
-	check("paused and queued", 2, 1)
+	check("paused and queued", 3, 1)
 
 	if _, err := d.UpdateTask(implicit.ID, TaskPatch{TargetGate: &on}); err != nil {
 		t.Fatal(err)
 	}
-	check("gate switched on", 1, 1)
+	check("gate switched on", 2, 1)
 	if _, err := d.UpdateTask(implicit.ID, TaskPatch{TargetGate: &off}); err != nil {
 		t.Fatal(err)
 	}
-	check("gate switched off explicitly", 2, 2)
+	check("gate switched off explicitly", 3, 2)
 
 	if err := d.SetStatus(implicit.ID, "done"); err != nil {
 		t.Fatal(err)
 	}
-	check("done excluded", 1, 1)
+	check("done excluded", 2, 1)
 	if err := d.SetStatus(explicit.ID, "failed"); err != nil {
 		t.Fatal(err)
 	}
-	check("failed excluded", 0, 0)
+	check("failed excluded", 1, 0)
 
 	timedOut := create("timeout", TaskCreateOptions{TargetGate: &off})
-	check("new unfinished", 1, 1)
+	check("new unfinished", 2, 1)
 	if err := d.SetStatus(timedOut.ID, "timeout"); err != nil {
 		t.Fatal(err)
 	}
-	check("timeout excluded", 0, 0)
+	check("timeout excluded", 1, 0)
 
 	softDeleted := create("soft deleted", TaskCreateOptions{})
-	check("before soft delete", 1, 0)
+	check("before soft delete", 2, 0)
 	if _, err := d.Exec(`UPDATE tasks SET deleted_at=now() WHERE id=$1`, softDeleted.ID); err != nil {
 		t.Fatal(err)
 	}
-	check("soft deleted excluded", 0, 0)
+	check("soft deleted excluded", 1, 0)
 
 	if err := d.SetStatus(implicit.ID, "running"); err != nil {
 		t.Fatal(err)
 	}
-	check("revived task included", 1, 1)
+	check("revived task included", 2, 1)
 }

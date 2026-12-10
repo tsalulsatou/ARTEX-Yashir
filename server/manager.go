@@ -25,6 +25,7 @@ import (
 	"github.com/Autumn-27/artex/enrich"
 	"github.com/Autumn-27/artex/guard"
 	"github.com/Autumn-27/artex/intercept"
+	"github.com/Autumn-27/artex/proxymod"
 	"github.com/Autumn-27/artex/sandbox"
 	"github.com/Autumn-27/artex/traffic"
 	"github.com/Autumn-27/artex/traffic/rewrite"
@@ -312,6 +313,9 @@ type Manager struct {
 	// value, the active pool entry and what is applied all come from the same
 	// write. Never held with mu by the caller: apply takes mu itself.
 	globalProxyMu sync.Mutex
+	// proxyMod supervises the built-in mihomo and Tor engines. It publishes its
+	// entry address into globalProxy, so every consumer keeps reading one value.
+	proxyMod *proxymod.Supervisor
 }
 
 // Settings keys the UI toggles at runtime.
@@ -498,6 +502,7 @@ func NewManager(dir, proxyAddr string) (*Manager, error) {
 		dir: dir, pg: pg, assets: pg.Assets(), tasks: map[string]*Task{}, interceptor: intercept.New(pg),
 		taskUserAgents: cfg.TaskUserAgents,
 	}
+	m.proxyMod = proxymod.New(dir)
 	// Load the global egress proxy before starting listeners so a read error
 	// fails closed instead of silently serving direct egress.
 	if err := m.loadGlobalProxy(pg); err != nil {
@@ -569,6 +574,13 @@ func NewManager(dir, proxyAddr string) (*Manager, error) {
 				}
 			}()
 		}
+	}
+	// Bring the built-in proxy module up (mihomo / Tor) before the listeners
+	// accept work. It publishes its entry address through the global proxy
+	// path above, so nothing downstream needs to know it exists. A failure
+	// leaves the previous address in place rather than falling back to direct.
+	if st, err := m.ApplyProxyModule(); err != nil {
+		log.Printf("[proxy-mod] apply failed (mode %s): %v", st.Mode, err)
 	}
 	// Asset auto-completion engine (§5): HTTP probes routed through the recording
 	// proxy (via m.ProxyAddr, which honors the traffic-capture toggle).
@@ -1131,6 +1143,11 @@ func (m *Manager) UpdateProxyPoolEntry(id int64, edit pgdb.ProxyPoolEdit) (pgdb.
 func (m *Manager) Close() error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if m.proxyMod != nil {
+		// Stop the engines before the listeners go away, so a restart finds the
+		// ports free.
+		_ = m.proxyMod.Stop()
+	}
 	if m.traffic != nil {
 		m.traffic.Close()
 	}

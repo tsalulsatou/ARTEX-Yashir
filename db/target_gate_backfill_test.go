@@ -3,7 +3,26 @@ package db
 import (
 	"database/sql"
 	"testing"
+	"testing/fstest"
 )
+
+// migrationsThrough returns the embedded migrations up to and including
+// version, so a test can re-run one migration without the later ones that would
+// mask its effect.
+func migrationsThrough(t *testing.T, version int) fstest.MapFS {
+	t.Helper()
+	all, err := loadMigrations(migrationsFS())
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := fstest.MapFS{}
+	for _, m := range all {
+		if m.version <= version {
+			out[m.name] = &fstest.MapFile{Data: []byte(m.sql)}
+		}
+	}
+	return out
+}
 
 // TestTargetGateBackfillMigration0022 proves that migration 0022 backfills
 // target_gate=true on existing active scoped tasks (company, intercept rules,
@@ -78,14 +97,17 @@ func TestTargetGateBackfillMigration0022(t *testing.T) {
 	if _, err := d.Exec(`UPDATE tasks SET status='done' WHERE id=$1`, tDone.ID); err != nil {
 		t.Fatalf("mark done: %v", err)
 	}
-	// Remove migration 0022 marker so Open(dsn) re-runs 0022_target_gate_backfill.sql.
+	// Remove every marker from 0022 on so the truncated migration set re-runs
+	// 0022_target_gate_backfill.sql. 0030 is the later default-pass flip and
+	// would mask what 0022 alone does, so the set stops at 22.
 	if _, err := d.Exec(`DELETE FROM schema_migrations WHERE version >= 22`); err != nil {
 		t.Fatalf("delete migration 22 marker: %v", err)
 	}
 	d.Close()
 
-	// Re-open: migration 0022 executes.
-	d2, err := Open(dsn)
+	// Re-open with the migration set truncated at 0022: 0030 is the later
+	// default-pass flip and would mask what 0022 alone does.
+	d2, err := openWithMigrations(dsn, migrationsThrough(t, 22))
 	if err != nil {
 		t.Fatalf("re-Open with migration 0022: %v", err)
 	}

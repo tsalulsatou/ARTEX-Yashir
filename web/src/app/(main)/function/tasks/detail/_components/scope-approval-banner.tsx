@@ -14,7 +14,10 @@ import type { TaskScopeRow } from "@/lib/types";
 
 // Agent-added scope rows only cover the task until an operator promotes them;
 // without this banner the worker just 403s.
-export function ScopeApprovalBanner({ taskId }: { taskId: string }) {
+// gated=false means the task's target gate is off: agent-declared scope is
+// recorded as approved, so there is nothing to approve and nothing to warn
+// about. Pass undefined to keep the old behaviour.
+export function ScopeApprovalBanner({ taskId, gated }: { taskId: string; gated?: boolean }) {
   const [rows, setRows] = useState<TaskScopeRow[] | null>(null);
   const [busy, setBusy] = useState(false);
   const loadedTaskID = useRef<string | null>(null);
@@ -44,6 +47,7 @@ export function ScopeApprovalBanner({ taskId }: { taskId: string }) {
     };
   }, [taskId]);
 
+  if (gated === false) return null;
   const pending = rows ? pendingScopeApprovals(rows, taskId) : [];
   if (!rows || pending.length === 0) return null;
 

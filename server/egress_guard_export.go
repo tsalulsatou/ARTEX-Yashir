@@ -90,6 +90,13 @@ func ExportEgressGuardScope(pg *db.DB, taskIDs []int64) (EgressGuardScope, error
 		if err != nil {
 			return EgressGuardScope{}, fmt.Errorf("task %d: %w", id, err)
 		}
+		// "*" is the allow-all marker: NewEgressPolicy folds it into
+		// pol.AllowAll, so it never appears in pol.Domains. The overlay has no
+		// wildcard list, and an empty list would read as "deny everything".
+		// EGRESS_MODE=enforce is a separate opt-in anyway.
+		if pol.AllowAll {
+			skip("*", "allow-all marker, the overlay has no wildcard entry")
+		}
 		for _, d := range pol.Domains {
 			if !egressGuardDomainRE.MatchString(d) {
 				skip(d, "not a hostname suffix")

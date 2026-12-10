@@ -41,6 +41,7 @@ func newEgressGuardExportTask(t *testing.T, pg *db.DB, name string) int64 {
 // enforces, so operator-approved rows and operator allow rules are exported and
 // agent-added, auto-added, denied and disabled entries are not.
 func TestEgressGuardExportMatchesSandboxPolicy(t *testing.T) {
+	denyByDefaultEgress(t)
 	pg := openEgressGuardExportPG(t)
 	as := pg.Assets()
 	sfx := strconv.FormatInt(time.Now().UnixNano(), 36)
@@ -230,6 +231,7 @@ func TestEgressGuardExportDefaultsToNonTerminalTasks(t *testing.T) {
 // An export that cannot be completed returns an error and no scope, so the
 // caller has nothing to write over the lists the overlay already enforces.
 func TestEgressGuardExportFailsClosed(t *testing.T) {
+	denyByDefaultEgress(t)
 	pg := openEgressGuardExportPG(t)
 	as := pg.Assets()
 	sfx := strconv.FormatInt(time.Now().UnixNano(), 36)

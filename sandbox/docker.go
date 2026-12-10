@@ -642,7 +642,7 @@ func scopeFingerprint(domains, cidrs []string) string {
 	return strings.Join(d, ",") + "|" + strings.Join(c, ",")
 }
 
-func (b *DockerBackend) ensureTask(ctx context.Context, taskID string, scopeDomains, scopeCIDRs []string) (*taskContainers, error) {
+func (b *DockerBackend) ensureTask(ctx context.Context, taskID string, scopeDomains, scopeCIDRs []string, upstream string) (*taskContainers, error) {
 	b.mu.Lock()
 	tc := b.tasks[taskID]
 	if tc == nil {
@@ -650,11 +650,11 @@ func (b *DockerBackend) ensureTask(ctx context.Context, taskID string, scopeDoma
 		b.tasks[taskID] = tc
 	}
 	b.mu.Unlock()
-	return b.ensureTaskState(ctx, tc, scopeDomains, scopeCIDRs, nil)
+	return b.ensureTaskState(ctx, tc, scopeDomains, scopeCIDRs, upstream, nil)
 }
 
 // MCP callers pin a lifecycle epoch so a pause/delete cannot revive task resources.
-func (b *DockerBackend) ensureTaskState(ctx context.Context, tc *taskContainers, scopeDomains, scopeCIDRs []string, epoch *uint64) (*taskContainers, error) {
+func (b *DockerBackend) ensureTaskState(ctx context.Context, tc *taskContainers, scopeDomains, scopeCIDRs []string, upstream string, epoch *uint64) (*taskContainers, error) {
 	tc.cleanupMu.Lock()
 	defer tc.cleanupMu.Unlock()
 	// Delete may have completed while this request waited for the lifecycle lock.
@@ -671,6 +671,9 @@ func (b *DockerBackend) ensureTaskState(ctx context.Context, tc *taskContainers,
 	proxyName := "artex-egress-" + taskID
 	workerName := "artex-worker-" + taskID
 	sh := scopeFingerprint(scopeDomains, scopeCIDRs)
+	if upstream != "" {
+		sh += "|upstream=" + upstream
+	}
 
 	if tc.scopeHash == sh {
 		proxyOK := tc.proxyID != "" && b.startContainer(ctx, tc.proxyID) == nil
@@ -723,7 +726,7 @@ func (b *DockerBackend) ensureTaskState(ctx context.Context, tc *taskContainers,
 		proxySpec := map[string]any{
 			"Image": b.cfg.ProxyImage,
 			"User":  fmt.Sprintf("%d:%d", WorkerUID, WorkerGID),
-			"Env": []string{
+			"Env": append([]string{
 				"ARTEX_TASK_ID=" + taskID,
 				"ARTEX_SCOPE_DOMAINS=" + strings.Join(scopeDomains, ","),
 				"ARTEX_SCOPE_CIDRS=" + strings.Join(scopeCIDRs, ","),
@@ -731,7 +734,7 @@ func (b *DockerBackend) ensureTaskState(ctx context.Context, tc *taskContainers,
 				fmt.Sprintf("ARTEX_SOCKS_PORT=%d", DefaultSocksPort),
 				"ARTEX_EGRESS_LOG_PATH=/audit/egress.jsonl",
 				"ARTEX_NEVER_CIDRS=" + never,
-			},
+			}, upstreamEnv(upstream)...),
 			"Labels": map[string]string{
 				LabelTask:      taskID,
 				LabelComponent: ComponentProxy,
@@ -746,6 +749,7 @@ func (b *DockerBackend) ensureTaskState(ctx context.Context, tc *taskContainers,
 				"NanoCpus":       int64(500_000_000),
 				"NetworkMode":    netName,
 				"Binds":          []string{b.hostAuditDir(ctx, taskID) + ":/audit:rw"},
+				"ExtraHosts":     upstreamHosts(upstream),
 			},
 		}
 		// Omit "Dns" when unset so the serialized spec stays byte-identical
@@ -861,7 +865,7 @@ func (b *DockerBackend) ensureWorkerStarted(ctx context.Context, tc *taskContain
 // Exec runs req.Argv directly inside the task's worker container via /usr/local/bin/artex-exec-wrap
 // (zero shell interpolation, isolated process group, SIGTERM -> 5s -> SIGKILL on timeout).
 func (b *DockerBackend) Exec(ctx context.Context, taskID string, req ExecRequest) (ExecResponse, error) {
-	tc, err := b.ensureTask(ctx, taskID, req.ScopeDomains, req.ScopeCIDRs)
+	tc, err := b.ensureTask(ctx, taskID, req.ScopeDomains, req.ScopeCIDRs, req.UpstreamProxy)
 	if err != nil {
 		return ExecResponse{}, err
 	}
@@ -1216,4 +1220,21 @@ func demuxDockerStream(r io.Reader, maxBytes int) (stdout, stderr string, trunca
 		}
 	}
 	return outBuf.String(), errBuf.String(), truncated, nil
+}
+
+// upstreamEnv carries the panel's proxy-module address to the egress proxy.
+func upstreamEnv(upstream string) []string {
+	if strings.TrimSpace(upstream) == "" {
+		return nil
+	}
+	return []string{"ARTEX_EGRESS_UPSTREAM=" + upstream}
+}
+
+// upstreamHosts lets the proxy container resolve host.docker.internal, which is
+// how the panel's built-in proxy module is reached from a task network.
+func upstreamHosts(upstream string) []string {
+	if strings.TrimSpace(upstream) == "" {
+		return nil
+	}
+	return []string{"host.docker.internal:host-gateway"}
 }

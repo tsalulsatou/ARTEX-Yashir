@@ -278,6 +278,7 @@ WHERE company_id=$1 AND (ip IN ($2,$3) OR domain IN ($4,$5))`,
 
 // (e) Revoking the company grant drops its frozen egress rows.
 func TestOperatorCompanyRevocationDropsEgress(t *testing.T) {
+	denyByDefaultEgress(t)
 	f := newCompanyEgressFixture(t)
 	sfx := strconv.FormatInt(time.Now().UnixNano(), 36)
 	opDom := "op-e-" + sfx + ".test"

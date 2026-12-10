@@ -22,6 +22,7 @@ const (
 // decomposition), and those calls only nudge the planner: they must not append
 // another "sandbox egress empty" activity or log line each time.
 func TestEmptyEgressWarningOncePerStart(t *testing.T) {
+	denyByDefaultEgress(t)
 	skipWithoutDSN(t)
 	m, err := NewManager(t.TempDir(), "")
 	if err != nil {

@@ -55,6 +55,7 @@ func launchSandboxRetest(t *testing.T, s *Server, fid int64) db.FindingRetest {
 }
 
 func TestRetestSandboxSharesWorkspaceAndApprovedScope(t *testing.T) {
+	denyByDefaultEgress(t)
 	s, fid, stub := newSandboxRetestServer(t)
 	task, err := s.m.pg.CreateTaskWithOptions("retest source", "", db.TaskCreateOptions{})
 	if err != nil {

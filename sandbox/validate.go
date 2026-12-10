@@ -3,6 +3,7 @@ package sandbox
 import (
 	"fmt"
 	"net/netip"
+	"net/url"
 	"path"
 	"regexp"
 	"strings"
@@ -181,6 +182,21 @@ func ValidateExecRequest(req *ExecRequest) error {
 	if len(req.ScopeDomains) > MaxScopeEntries || len(req.ScopeCIDRs) > MaxScopeEntries {
 		return fmt.Errorf("%w: more than %d scope entries", ErrBadRequest, MaxScopeEntries)
 	}
+	// The upstream is a proxy the runner will dial from the task's network, so
+	// it must be a plain socks5/http endpoint. An unvalidated value would let
+	// whatever holds the runner token aim the task's egress at any host:port.
+	if up := strings.TrimSpace(req.UpstreamProxy); up != "" {
+		u, err := url.Parse(up)
+		if err != nil || u.Host == "" || u.Port() == "" {
+			return fmt.Errorf("%w: upstream_proxy must be scheme://host:port", ErrBadRequest)
+		}
+		switch strings.ToLower(u.Scheme) {
+		case "socks5", "socks5h", "http", "https":
+		default:
+			return fmt.Errorf("%w: upstream_proxy scheme must be socks5 or http", ErrBadRequest)
+		}
+		req.UpstreamProxy = up
+	}
 	var d1, d2 []string
 	req.ScopeDomains, d1 = filterScope(req.ScopeDomains, canonScopeDomain)
 	req.ScopeCIDRs, d2 = filterScope(req.ScopeCIDRs, canonScopeCIDR)
@@ -221,6 +237,10 @@ func joinedLen(entries []string) int {
 func canonScopeDomain(d string) (string, bool) {
 	if len(d) == 0 || len(d) > 253 {
 		return d, false
+	}
+	// "*" is the allow-all marker: a scope entry, not a hostname suffix.
+	if d == "*" {
+		return "*", true
 	}
 	s := d
 	if strings.HasPrefix(s, "*.") {

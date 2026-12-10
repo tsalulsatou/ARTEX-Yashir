@@ -1,4 +1,15 @@
-import type { LLMCachePolicy, LLMPolicyInput, TaskFact, TaskHint } from "@/lib/types";
+import type {
+  LLMCachePolicy,
+  LLMPolicyInput,
+  ProxyModuleGroup,
+  ProxyModulePatch,
+  ProxyModuleProxy,
+  ProxyModuleStatus,
+  ProxyModuleView,
+  ProxyNodeLatency,
+  TaskFact,
+  TaskHint,
+} from "@/lib/types";
 // Real backend client. /api/* is proxied to the Go backend (next.config rewrites).
 // Returns the domain types in lib/types.ts. Shapes match the backend handlers;
 // a few fields the backend serializes differently (e.g. created_at as a unix int)
@@ -483,12 +494,7 @@ export const api = {
   deleteTaskArchive: (id: number) => del<TaskArchive>(`/task-archives/${id}`),
   deleteTaskArchives: (archiveIds: number[]) =>
     post<{ items: ArchiveBatchItem[] }>("/task-archives/delete/batch", { archive_ids: archiveIds }),
-  controlIntent: (
-    taskId: string,
-    intentId: string,
-    action: "pause" | "resume" | "cancel",
-    reason?: string,
-  ) =>
+  controlIntent: (taskId: string, intentId: string, action: "pause" | "resume" | "cancel", reason?: string) =>
     post<{
       id: number;
       state: "paused" | "open" | "";
@@ -1164,6 +1170,22 @@ export const api = {
     post<{ ok: boolean; error?: string; latency_ms?: number; ip?: string }>(`/settings/global-proxy/test`, {
       global_proxy,
     }),
+
+  // ---- Built-in proxy module (mihomo / Tor) ----
+  proxyModule: () => get<ProxyModuleView>(`/proxy`),
+  saveProxyModule: (patch: ProxyModulePatch) => put<ProxyModuleView>(`/proxy`, patch),
+  applyProxyModule: () => post<{ ok: boolean; error?: string; status?: ProxyModuleStatus }>(`/proxy/apply`, {}),
+  stopProxyModule: () => post<{ ok: boolean }>(`/proxy/stop`, {}),
+  testProxyNodes: (nodes?: string[]) =>
+    post<{ ok: boolean; error?: string; results?: ProxyNodeLatency[] }>(`/proxy/nodes/test`, { nodes }),
+  startProxyEngine: (name: "mihomo" | "tor") =>
+    post<{ ok: boolean; error?: string }>(`/proxy/engines/${name}/start`, {}),
+  stopProxyEngine: (name: "mihomo" | "tor") => post<{ ok: boolean }>(`/proxy/engines/${name}/stop`, {}),
+  fetchProxySubscription: (url: string) =>
+    post<{ ok: boolean; proxies?: ProxyModuleProxy[]; groups?: ProxyModuleGroup[]; providers?: string[] }>(
+      `/proxy/subscription/fetch`,
+      { url },
+    ),
 
   // ---- Vulnerability IM push ----
   // Channels are multi-instance resources (several bots of the same kind, each with its own

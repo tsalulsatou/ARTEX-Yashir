@@ -28,7 +28,11 @@ const (
 const taskEgressScopeErrorLabel = "The task scope could not be read; see the server log."
 
 type taskEgressResponse struct {
-	SandboxMode      string                   `json:"sandbox_mode"`
+	SandboxMode string `json:"sandbox_mode"`
+	// AllowAll: the scope carries the "*" marker, so every destination is
+	// reachable except the runner hard denies. Domains then holds the real
+	// allowlist entries only.
+	AllowAll         bool                     `json:"allow_all"`
 	Domains          []string                 `json:"domains"`
 	CIDRs            []string                 `json:"cidrs"`
 	AllowRuleCount   int                      `json:"allow_rule_count"`
@@ -69,7 +73,13 @@ func (s *Server) taskEgress(w http.ResponseWriter, r *http.Request) {
 		resp.ScopeError = taskEgressScopeErrorLabel
 	}
 	if len(info.ScopeDomains) > 0 {
-		resp.Domains = info.ScopeDomains
+		for _, d := range info.ScopeDomains {
+			if d == "*" {
+				resp.AllowAll = true
+				continue
+			}
+			resp.Domains = append(resp.Domains, d)
+		}
 	}
 	if len(info.ScopeCIDRs) > 0 {
 		resp.CIDRs = info.ScopeCIDRs

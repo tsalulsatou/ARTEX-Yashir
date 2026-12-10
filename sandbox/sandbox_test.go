@@ -574,7 +574,7 @@ func TestDockerBackendRecreatesDeadWorker(t *testing.T) {
 		scopeHash: scopeFingerprint(nil, nil),
 	}
 
-	tc, err := b.ensureTask(context.Background(), "tdead", nil, nil)
+	tc, err := b.ensureTask(context.Background(), "tdead", nil, nil, "")
 	if err != nil {
 		t.Fatalf("ensureTask failed: %v", err)
 	}
@@ -650,7 +650,7 @@ func TestDockerBackendWorkerPythonBytecodeEnv(t *testing.T) {
 		AuditRoot:         au,
 		HostAuditRoot:     au,
 	})
-	if _, err := b.ensureTask(context.Background(), "tpy", nil, nil); err != nil {
+	if _, err := b.ensureTask(context.Background(), "tpy", nil, nil, ""); err != nil {
 		t.Fatalf("ensureTask failed: %v", err)
 	}
 

@@ -63,6 +63,18 @@ type SandboxRunInfo struct {
 	RefreshScope func(context.Context) ([]string, []string, error)
 	// NetworkAccessRules only checks declarations. Existing target gates still enforce block rules.
 	NetworkAccessRules NetworkAccessRuleReader
+	// UpstreamProxy chains this task's egress through the panel's proxy module
+	// (socks5:// or http://host:port). Empty means the egress proxy dials the
+	// target directly, as it always did.
+	UpstreamProxy string
+	// RefreshUpstream re-reads the proxy module's address before each command,
+	// so a topology change reaches a task that is already running instead of
+	// waiting for its next round.
+	RefreshUpstream func(context.Context) string
+	// AutoApproveScope records a declared host as approved instead of waiting
+	// for an operator: the task's target gate is off, so there is nobody to
+	// click and nothing to wait for.
+	AutoApproveScope bool
 }
 
 type sandboxCtxKey struct{}
@@ -89,6 +101,9 @@ func CurrentSandboxRunInfo(ctx context.Context) (SandboxRunInfo, error) {
 		}
 	} else if info.ResolveScope != nil {
 		info.ScopeDomains, info.ScopeCIDRs = info.ResolveScope()
+	}
+	if info.RefreshUpstream != nil {
+		info.UpstreamProxy = info.RefreshUpstream(ctx)
 	}
 	return info, nil
 }
@@ -150,12 +165,13 @@ func ExecInSandbox(ctx context.Context, argv []string, workingDir string, timeou
 		return sandbox.ExecResponse{}, err
 	}
 	req := sandbox.ExecRequest{
-		Argv:         argv,
-		Workdir:      containerWorkdir(info.TaskDir, workingDir),
-		TimeoutMS:    timeoutMS,
-		Env:          sandbox.FilterPanelEnv(env),
-		ScopeDomains: info.ScopeDomains,
-		ScopeCIDRs:   info.ScopeCIDRs,
+		Argv:          argv,
+		Workdir:       containerWorkdir(info.TaskDir, workingDir),
+		TimeoutMS:     timeoutMS,
+		Env:           sandbox.FilterPanelEnv(env),
+		ScopeDomains:  info.ScopeDomains,
+		ScopeCIDRs:    info.ScopeCIDRs,
+		UpstreamProxy: info.UpstreamProxy,
 	}
 	resp, err := ex.Runner.Exec(ctx, info.TaskID, req)
 	// A run deadline or task cancellation says nothing about runner health.

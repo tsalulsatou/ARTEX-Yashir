@@ -13,7 +13,7 @@ import (
 // for it (not by some other rule), the spellings that matched before still
 // are, and the harmless forms next to them get no decision from that rule.
 func TestBuiltinDenyRulesCatchWidenedSpellings(t *testing.T) {
-	_, task, _ := planningLoopFixture(t)
+	m, task, _ := planningLoopFixture(t)
 	const (
 		curlRule = "[built-in] curl / wget sending DELETE requests"
 		killRule = "[built-in] Kill all processes"
@@ -23,6 +23,9 @@ func TestBuiltinDenyRulesCatchWidenedSpellings(t *testing.T) {
 		jsRule   = "[built-in] Declaring the HTTP DELETE method in scripts (JS/generic)"
 		forkRule = "[built-in] Fork bomb"
 	)
+	// The default-pass posture ships these disabled; the test is about their
+	// patterns, so turn them back on for this fixture.
+	enableBuiltinRules(t, m, curlRule, killRule, fwRule, diskRule, pyRule, jsRule, forkRule)
 	// The input as the model writes it: > and & stay literal. json.Marshal
 	// would write them as \u003e and \u0026; that form is a documented open
 	// form and has its own row below.

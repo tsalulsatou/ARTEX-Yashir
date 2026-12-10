@@ -22,6 +22,7 @@ export interface Task {
   paused?: boolean;
   queued?: boolean;
   planner_paused?: boolean; // operator paused planner dispatch only; running workers continue
+  planner_busy?: boolean; // a planning round is in flight right now
   active?: boolean;
   in_flight?: number;
   findings?: { critical: number; high: number; medium: number; low: number }; // registered vulnerability counts (bucketed by severity)
@@ -2021,3 +2022,76 @@ export interface InterceptPendingSummary {
   total: number;
   agents: { agent_name: string; count: number }[];
 }
+
+// ---- Built-in proxy module (mihomo / Tor) ----
+
+export type ProxyModuleMode = "off" | "manual" | "mihomo" | "tor" | "mihomo_tor" | "tor_mihomo";
+
+export type ProxyModuleProxy = {
+  name: string;
+  type: string;
+  server?: string;
+  port?: number;
+};
+
+export type ProxyModuleGroup = {
+  name: string;
+  type: string;
+  members: string[];
+};
+
+export type ProxyModuleProcStatus = {
+  name: string;
+  running: boolean;
+  port: number;
+  pid?: number;
+  started_at?: string;
+  last_error?: string;
+  log_tail?: string[];
+};
+
+export type ProxyModuleStatus = {
+  mode: ProxyModuleMode;
+  entry: string;
+  mihomo: ProxyModuleProcStatus;
+  tor: ProxyModuleProcStatus;
+  mihomo_version?: string;
+  tor_version?: string;
+};
+
+export type ProxyModuleView = {
+  mode: ProxyModuleMode;
+  mihomo_port: number;
+  tor_port: number;
+  chain: string[];
+  selector: string;
+  manual_proxy?: string;
+  failover: boolean;
+  entry: string;
+  status: ProxyModuleStatus;
+  subscribed: boolean;
+  subscription_url: string;
+  subscription_fetched_at?: string;
+  proxies: ProxyModuleProxy[];
+  groups: ProxyModuleGroup[];
+  providers?: string[];
+  max_hops: number;
+};
+
+export type ProxyNodeLatency = {
+  name: string;
+  ok: boolean;
+  delay_ms?: number;
+  error?: string;
+};
+
+export type ProxyModulePatch = {
+  mode?: ProxyModuleMode;
+  mihomo_port?: number;
+  tor_port?: number;
+  chain?: string[];
+  selector?: string;
+  manual_proxy?: string;
+  failover?: boolean;
+  subscription_url?: string;
+};

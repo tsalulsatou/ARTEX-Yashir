@@ -26,6 +26,7 @@ func scopeHas(list []string, want string) bool {
 // operator decision. The grant is now frozen at approval; later inventory
 // changes need a new operator decision.
 func TestSandboxCompanyEgressFrozenAtApproval(t *testing.T) {
+	denyByDefaultEgress(t)
 	dsn := strings.TrimSpace(os.Getenv("ARTEX_PG_DSN"))
 	if dsn == "" {
 		t.Skip("ARTEX_PG_DSN not set")

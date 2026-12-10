@@ -136,6 +136,7 @@ func openFakeScopePG(t *testing.T, initial []fakeScopeRow) (*db.DB, *fakeScopeDB
 // the in-flight context must pick up the newly approved domain immediately (and
 // drop it again if revoked).
 func TestEngineTaskSandboxRefreshesApprovedRootDomainMidRun(t *testing.T) {
+	denyByDefaultEgress(t)
 	prev := agent.CurrentSandboxExecutor()
 	t.Cleanup(func() { agent.SetSandboxExecutor(prev) })
 

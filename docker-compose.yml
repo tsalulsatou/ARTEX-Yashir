@@ -93,9 +93,19 @@ services:
       ARTEX_SANDBOX: ${ARTEX_SANDBOX:-required}
       ARTEX_RUNNER_URL: ${ARTEX_RUNNER_URL:-http://artex-runner:5212}
       ARTEX_RUNNER_TOKEN: ${ARTEX_RUNNER_TOKEN:?Please set ARTEX_RUNNER_TOKEN in .env}
+      # Built-in proxy module: bind every interface inside the container so the
+      # published ports reach it, and hand task containers the host gateway as
+      # the module's address.
+      ARTEX_PROXY_MODULE_BIND: ${ARTEX_PROXY_MODULE_BIND:-any}
     ports:
       - "${ARTEX_BIND_ADDR:-127.0.0.1}:5210:5210"
       - "127.0.0.1:5211:5211"
+      # Built-in proxy module (mihomo / Tor). Task containers reach it at
+      # host.docker.internal:<port>, so the panel's loopback listener has to be
+      # published on the host. Loopback-only: the engines are not meant to be
+      # an open proxy for the LAN.
+      - "127.0.0.1:7890:7890"
+      - "127.0.0.1:9050:9050"
     volumes:
       # Bind the runtime data directory (traffic index, task files, transcripts, etc.) to data/ in the project root,
       # so it is easy to inspect/back up on the host and survives container rebuilds.

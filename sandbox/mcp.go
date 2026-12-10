@@ -78,6 +78,9 @@ type MCPRequest struct {
 	TimeoutMS    int             `json:"timeout_ms"`
 	ScopeDomains []string        `json:"scope_domains,omitempty"`
 	ScopeCIDRs   []string        `json:"scope_cidrs,omitempty"`
+	// UpstreamProxy chains this task's egress through the panel's proxy module,
+	// the same way ExecRequest.UpstreamProxy does for a command.
+	UpstreamProxy string `json:"upstream_proxy,omitempty"`
 }
 
 type MCPTool struct {

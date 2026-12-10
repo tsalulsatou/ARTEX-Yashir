@@ -1,0 +1,24 @@
+[package]
+name = "artex-arti"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[lib]
+name = "artex_arti"
+crate-type = ["cdylib"]
+
+[dependencies]
+arti-client = { version = "0.49", default-features = false, features = ["rustls", "onion-service-client", "async-std"] }
+tor-rtcompat = { version = "0.49", features = ["async-std"] }
+async-std = { version = "1", features = ["attributes"] }
+futures = "0.3"
+libc = "0.2"
+rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
+
+# ARTEX patches: the channel outbound proxy is reachable only through a config
+# file upstream, which makes "tunnel Tor's own channels through another proxy"
+# impossible for an embedder. See third_party/README.md.
+[patch.crates-io]
+arti-client = { path = "third_party/arti-client" }
+tor-chanmgr = { path = "third_party/tor-chanmgr" }

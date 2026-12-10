@@ -376,8 +376,15 @@ func TestEnginePauseKillSwitchKillsEscapedDaemonsAndStopsEgress(t *testing.T) {
 // written and as the engine parses it. The deny rules keep their deny, and
 // text that only looks like a pipe into a shell is not asked.
 func TestPipeIntoShellRuleOnSeededRules(t *testing.T) {
-	_, task, _ := planningLoopFixture(t)
+	m, task, _ := planningLoopFixture(t)
 	const rule = "[built-in] Pipe into a shell"
+	// The default-pass posture ships this ask (and the deny rules it defers to)
+	// disabled; the test is about their precedence, so turn them back on.
+	enableBuiltinRules(t, m, rule,
+		"[built-in] curl / wget sending DELETE requests",
+		"[built-in] Delete-style endpoint paths",
+		"[built-in] Bulk clear / wipe endpoint paths",
+	)
 	bash := func(cmd string) []byte {
 		b, err := json.Marshal(map[string]string{"command": cmd})
 		if err != nil {

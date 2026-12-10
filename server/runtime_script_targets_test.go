@@ -66,6 +66,9 @@ func TestRuntimeScriptTargetsThroughCustomHandlers(t *testing.T) {
 
 func TestRuntimeScriptDefaultBlockRulesKeepApproval(t *testing.T) {
 	f := newCompanyEgressFixture(t)
+	// The built-in .gov/.edu blocklist ships disabled under the default-pass
+	// posture; this test is about the seeded rules still being there.
+	enableAssetBlockRules(t, f.m)
 	rules, err := f.pg.ListAssetInterceptRules()
 	if err != nil {
 		t.Fatal(err)
@@ -95,6 +98,7 @@ func TestRuntimeScriptDefaultBlockRulesKeepApproval(t *testing.T) {
 }
 
 func TestRuntimeScriptSkipStillRequiresApprovedProxyScope(t *testing.T) {
+	denyByDefaultEgress(t)
 	f, ctx, scope, _ := newRuntimeScriptFixture(t)
 	tid, _ := strconv.ParseInt(scope.TaskID, 10, 64)
 	if _, err := f.as.AddOperatorScope(tid, "ip", "198.51.100.7", "fixture approval"); err != nil {

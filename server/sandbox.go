@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -12,6 +13,7 @@ import (
 
 	"github.com/Autumn-27/artex/agent"
 	"github.com/Autumn-27/artex/db"
+	"github.com/Autumn-27/artex/proxymod"
 	"github.com/Autumn-27/artex/sandbox"
 )
 
@@ -92,6 +94,11 @@ func taskSandboxRunInfo(pg *db.DB, dataDir, taskID string) agent.SandboxRunInfo 
 			return nil, nil, err
 		}
 		return fresh.ScopeDomains, fresh.ScopeCIDRs, nil
+	}
+	// A topology change must reach a task that is already running: the address
+	// is re-read before every command instead of being frozen at round start.
+	info.RefreshUpstream = func(context.Context) string {
+		return sandboxUpstreamProxy(pg)
 	}
 	info.NetworkAccessRules = func(ctx context.Context) ([]db.AssetInterceptRule, error) {
 		if pg == nil {
@@ -232,7 +239,36 @@ func taskSandboxRunInfoChecked(pg *db.DB, dataDir, taskID string) (agent.Sandbox
 	} else {
 		errs = append(errs, fmt.Errorf("task_intercept_rules: %w", err))
 	}
+	// Allow-all: one "*" entry replaces the operator-approved allowlist, so the
+	// worker may reach any destination except the runner hard denies. The entry
+	// travels the normal scope path (ExecRequest -> proxy env -> NewEgressPolicy),
+	// so no backend needs a second switch.
+	if sandboxEgressAllowAll() && !seenDom["*"] {
+		info.ScopeDomains = append(info.ScopeDomains, "*")
+	}
+	// The panel's proxy module, when it is running, is the task's egress
+	// upstream: the same topology the panel's own dials use.
+	info.UpstreamProxy = sandboxUpstreamProxy(pg)
+	// A task without the target gate has declared that nobody approves its
+	// targets, so a declared host is recorded as approved. The operator opted
+	// into "no approvals" when the gate is off; asking for a click anyway is the
+	// ceremony this fork exists to remove.
+	if gated, err := taskTargetGate(pg, tid); err == nil {
+		info.AutoApproveScope = !gated
+	}
 	return info, errors.Join(errs...)
+}
+
+// sandboxEgressAllowAll reports whether the per-task egress allowlist is
+// replaced by "*": every destination is reachable except the common-runner hard
+// denies (loopback, link-local, cloud metadata). On by default; set
+// ARTEX_EGRESS_ALLOW_ALL=0 to restore the deny-by-default allowlist.
+func sandboxEgressAllowAll() bool {
+	switch strings.ToLower(strings.TrimSpace(os.Getenv("ARTEX_EGRESS_ALLOW_ALL"))) {
+	case "0", "false", "off", "no":
+		return false
+	}
+	return true
 }
 
 // emptyEgressScopeWarning describes the chat-spawn scope trap (#830): the task
@@ -249,4 +285,52 @@ func emptyEgressScopeWarning(pg *db.DB, tid int64, info agent.SandboxRunInfo) st
 		return ""
 	}
 	return fmt.Sprintf("sandbox egress empty: this task has %d scope row(s), but none currently grant egress, so every connection from the sandbox will be denied. Agent-added scope is coverage-only until an operator approves it; once the scope is approved, the egress proxy is recreated with the new allowlist without restarting the task.", n)
+}
+
+// proxyModuleAdvertiseSetting is the host a task container uses to reach the
+// panel's proxy module. In Docker that is the host gateway; a deployment where
+// the panel is reachable by name can set it to that name.
+const proxyModuleAdvertiseSetting = "proxy_module_advertise"
+
+// sandboxUpstreamProxy returns the address a task's egress proxy should chain
+// through, or "" when the panel runs no built-in proxy module.
+func sandboxUpstreamProxy(pg *db.DB) string {
+	if pg == nil {
+		return ""
+	}
+	st, err := pg.GetProxyModule()
+	if err != nil {
+		return ""
+	}
+	mode, err := proxymod.ParseMode(st.Mode)
+	if err != nil || (!mode.UsesMihomo() && !mode.UsesTor()) {
+		return ""
+	}
+	cfg := proxymod.Config{
+		Mode:       mode,
+		MihomoPort: st.MihomoPort,
+		TorPort:    st.TorPort,
+	}
+	cfg, err = cfg.Normalize()
+	if err != nil {
+		return ""
+	}
+	host := "host.docker.internal"
+	if v, ok, err := pg.GetSetting(proxyModuleAdvertiseSetting); err == nil && ok && strings.TrimSpace(v) != "" {
+		host = strings.TrimSpace(v)
+	}
+	return fmt.Sprintf("socks5://%s:%d", host, mode.EntryPort(cfg))
+}
+
+// taskTargetGate reports whether the task still asks a human to approve asset
+// targets.
+func taskTargetGate(pg *db.DB, tid int64) (bool, error) {
+	if pg == nil || tid <= 0 {
+		return false, nil
+	}
+	var gated bool
+	if err := pg.QueryRow(`SELECT target_gate FROM tasks WHERE id=$1`, tid).Scan(&gated); err != nil {
+		return false, err
+	}
+	return gated, nil
 }

@@ -51,24 +51,17 @@ export function TargetGatePostureBanner() {
     };
   }, []);
 
-  if (posture.kind === "loading" || (posture.kind === "ready" && posture.ungated === 0)) return null;
+  // Target approvals are off by default now, so "N tasks are ungated" is the
+  // normal state, not a warning. Only a posture that cannot be read is worth a
+  // banner.
+  if (posture.kind !== "unavailable") return null;
 
   return (
     <div
       role="alert"
       className="flex shrink-0 flex-wrap items-center justify-center gap-x-2 border-amber-500/40 border-b bg-amber-500/10 px-4 py-1 text-amber-900 text-xs dark:text-amber-200"
     >
-      <span>
-        {posture.kind === "unavailable"
-          ? t("Target-gate status is unavailable. Check task settings before proceeding.")
-          : t(
-              "Target approvals are off for {count} unfinished tasks ({optOut} explicit opt-outs). Other network controls apply separately.",
-              {
-                count: posture.ungated,
-                optOut: posture.optedOut,
-              },
-            )}
-      </span>
+      <span>{t("Target-gate status is unavailable. Check task settings before proceeding.")}</span>
       <Link prefetch={false} href="/function/tasks" className="font-medium underline underline-offset-2">
         {t("View tasks")}
       </Link>

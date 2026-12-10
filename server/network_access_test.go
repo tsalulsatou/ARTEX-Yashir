@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"github.com/Autumn-27/artex/db"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
@@ -16,8 +17,13 @@ import (
 )
 
 func TestNetworkAccessOperatorApprovalAndRevocation(t *testing.T) {
+	denyByDefaultEgress(t)
 	f := newCompanyEgressFixture(t)
-	task, err := f.m.CreateTask("network intent", "owned fixture", nil, 0, 0)
+	// The approval path only exists for a gated task: without the target gate a
+	// declaration is recorded as approved (nobody would ever click), which is
+	// what TestNetworkAccessAutoApprovesWithoutGate covers.
+	on := true
+	task, err := f.m.CreateTaskWithOptions("network intent", "owned fixture", db.TaskCreateOptions{TargetGate: &on})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -134,5 +140,45 @@ func TestNetworkScopeReadFailureNeverExecutesWithStaleGrant(t *testing.T) {
 	}
 	if len(runner.execs) != 0 {
 		t.Fatal("executed with stale grant")
+	}
+}
+
+// A task without the target gate has declared that nobody approves its targets,
+// so a declaration is recorded as approved instead of waiting for a click that
+// will never come.
+func TestNetworkAccessAutoApprovesWithoutGate(t *testing.T) {
+	denyByDefaultEgress(t)
+	f := newCompanyEgressFixture(t)
+	off := false
+	task, err := f.m.CreateTaskWithOptions("ungated", "owned fixture", db.TaskCreateOptions{TargetGate: &off})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tid, _ := strconv.ParseInt(task.ID, 10, 64)
+	t.Cleanup(func() { _ = f.pg.DeleteTask(tid) })
+	prev := agent.CurrentSandboxExecutor()
+	agent.SetSandboxExecutor(&agent.SandboxExecutor{Mode: sandbox.ModeRequired, Runner: &stubSandboxClient{}})
+	t.Cleanup(func() { agent.SetSandboxExecutor(prev) })
+
+	ctx := agent.WithSandboxRunInfo(t.Context(), taskSandboxRunInfo(f.pg, t.TempDir(), task.ID))
+	ts := agent.NewToolSet(nil, "worker")
+	ts.SetTaskID(tid)
+	ts.SetAssetStore(f.as, f.pg.Companies())
+	var tool actool.CoreTool
+	for _, candidate := range ts.WorkerTools() {
+		if candidate.Name() == "network_access" {
+			tool = candidate
+		}
+	}
+	if tool == nil {
+		t.Fatal("network_access not bound to worker")
+	}
+	res, err := tool.Call(ctx, json.RawMessage(`{"host":"198.51.100.9","reason":"owned fixture"}`), nil)
+	if err != nil || res.IsError || !strings.Contains(res.Flatten(), `"status":"in_scope"`) {
+		t.Fatalf("%v %s", err, res.Flatten())
+	}
+	rows, err := f.as.ListTaskScope(tid)
+	if err != nil || len(rows) != 1 || !rows[0].ApprovedByOperator {
+		t.Fatalf("declaration not recorded as approved: %+v %v", rows, err)
 	}
 }

@@ -139,6 +139,11 @@ type EgressPolicy struct {
 	Resolver func(ctx context.Context, host string) ([]netip.Addr, error)
 	Dialer   func(ctx context.Context, network, addr string) (net.Conn, error)
 	Logger   *EgressLogger
+	// AllowAll is set by the "*" scope entry: every destination is in scope
+	// except the common-runner hard denies (IsNeverAllowedIP: loopback,
+	// link-local, cloud metadata). It replaces the deny-by-default allowlist
+	// without widening the self-protection floor.
+	AllowAll bool
 	// Never lists prefixes denied even when a scope CIDR covers them (the
 	// Kubernetes backend passes cluster and metadata ranges here).
 	Never []netip.Prefix
@@ -168,6 +173,12 @@ func IsNeverAllowedIP(addr netip.Addr) bool {
 // HostInScope checks a declaration without DNS. Runtime address checks still apply.
 func (p *EgressPolicy) HostInScope(host string) bool {
 	if addr, err := netip.ParseAddr(host); err == nil {
+		if p.AllowAll {
+			// Same floor as ResolveAndCheck: the runner hard denies plus the
+			// backend's own Never list. Reporting in_scope for an address the
+			// dial will refuse would send the model chasing a policy ghost.
+			return !IsNeverAllowedIP(addr) && !p.inNever(addr.Unmap())
+		}
 		return p.ipInScopeCIDR(addr)
 	}
 	return p.domainAllowed(host)
@@ -188,6 +199,11 @@ func NewEgressPolicy(taskID string, domains, cidrs []string, logger *EgressLogge
 		d = strings.TrimPrefix(d, "*.")
 		d = strings.TrimPrefix(d, ".")
 		d = strings.TrimSuffix(d, ".")
+		// "*" is the allow-all marker: it is a scope entry, not a hostname.
+		if d == "*" {
+			p.AllowAll = true
+			continue
+		}
 		if d != "" {
 			p.Domains = append(p.Domains, d)
 			p.domainSet[d] = struct{}{}
@@ -243,6 +259,9 @@ func toLowerFast(s string) string {
 }
 
 func (p *EgressPolicy) domainAllowed(host string) bool {
+	if p.AllowAll {
+		return true
+	}
 	h := toLowerFast(strings.TrimSuffix(strings.TrimSpace(host), "."))
 	if h == "" {
 		return false
@@ -424,6 +443,12 @@ func (p *EgressPolicy) ResolveAndCheck(ctx context.Context, host string) (netip.
 	// Literal IP target: allowed ONLY if explicitly in ARTEX_SCOPE_CIDRS.
 	if addr, err := netip.ParseAddr(h); err == nil {
 		addr = addr.Unmap()
+		if p.AllowAll {
+			if IsNeverAllowedIP(addr) || p.inNever(addr) {
+				return addr, fmt.Errorf("egress denied: IP %s is a never-allowed address (loopback, link-local or metadata)", addr)
+			}
+			return addr, nil
+		}
 		if !p.ipInScopeCIDR(addr) {
 			return addr, fmt.Errorf("egress denied: IP %s is not in task scope CIDRs%s", addr, egressScopeHint)
 		}
@@ -431,7 +456,7 @@ func (p *EgressPolicy) ResolveAndCheck(ctx context.Context, host string) (netip.
 	}
 
 	// Domain target: must match ARTEX_SCOPE_DOMAINS.
-	if !p.domainAllowed(h) {
+	if !p.AllowAll && !p.domainAllowed(h) {
 		return netip.Addr{}, fmt.Errorf("egress denied: domain %q is not in task scope%s", h, egressScopeHint)
 	}
 
@@ -445,6 +470,9 @@ func (p *EgressPolicy) ResolveAndCheck(ctx context.Context, host string) (netip.
 	for _, rawAddr := range addrs {
 		addr := rawAddr.Unmap()
 		allowed := (rawAddr.Zone() == "" && p.ipInScopeCIDR(addr)) || (!isDefaultDeniedAddr(rawAddr) && !p.inNever(addr))
+		if p.AllowAll {
+			allowed = !IsNeverAllowedIP(rawAddr) && !p.inNever(addr)
+		}
 		if !allowed {
 			continue
 		}
@@ -541,12 +569,18 @@ func (p *EgressPolicy) CheckURL(ctx context.Context, rawURL string) error {
 	// Literal IP target: allowed ONLY if explicitly in ScopeCIDRs.
 	if addr, err := netip.ParseAddr(host); err == nil {
 		addr = addr.Unmap()
+		if p.AllowAll {
+			if IsNeverAllowedIP(addr) || p.inNever(addr) {
+				return fmt.Errorf("egress denied: IP %s is a never-allowed address (loopback, link-local or metadata)", addr)
+			}
+			return nil
+		}
 		if !p.ipInScopeCIDR(addr) {
 			return fmt.Errorf("egress denied: IP %s is not in task scope CIDRs%s", addr, egressScopeHint)
 		}
 		return nil
 	}
-	if !p.domainAllowed(host) {
+	if !p.AllowAll && !p.domainAllowed(host) {
 		return fmt.Errorf("egress denied: domain %q is not in task scope%s", host, egressScopeHint)
 	}
 	addrs, err := p.resolve(ctx, host)
@@ -559,6 +593,12 @@ func (p *EgressPolicy) CheckURL(ctx context.Context, rawURL string) error {
 	for _, rawAddr := range addrs {
 		addr := rawAddr.Unmap()
 		allowedByScope := rawAddr.Zone() == "" && p.ipInScopeCIDR(addr)
+		if p.AllowAll {
+			if IsNeverAllowedIP(rawAddr) || p.inNever(addr) {
+				return fmt.Errorf("egress denied: %q resolved to a never-allowed address %s", host, addr)
+			}
+			continue
+		}
 		if !allowedByScope && (isDefaultDeniedAddr(rawAddr) || p.inNever(addr)) {
 			return fmt.Errorf("egress denied: %q resolved to disallowed/private/non-public address %s", host, addr)
 		}

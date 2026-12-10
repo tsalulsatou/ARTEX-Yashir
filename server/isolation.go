@@ -146,18 +146,10 @@ func SecurityStartupWarnings(c SecurityPostureCheck) []string {
 		warnings = append(warnings,
 			"TARGET GATE STATUS UNKNOWN AT STARTUP: the task posture could not be read. Review task settings after database access is restored.",
 		)
-		return warnings
 	}
-	if c.TargetGateOptedOut {
-		warnings = append(warnings,
-			"TARGET GATE IS OFF BY EXPLICIT OPT-OUT AT STARTUP: one or more unfinished tasks do not require approval for declared targets. Other network controls apply separately.",
-		)
-	}
-	if c.UngatedActiveTasks > 0 {
-		warnings = append(warnings,
-			fmt.Sprintf("TARGET GATE IS OFF ON %d UNFINISHED TASK(S) AT STARTUP: declared targets for these tasks do not require target-gate approval. Other network controls apply separately.", c.UngatedActiveTasks),
-		)
-	}
+	// A task without the target gate is the default posture, so it is not a
+	// warning; TargetGateOptedOut and UngatedActiveTasks stay in the struct for
+	// the posture endpoint but no longer print at boot.
 	return warnings
 }
 

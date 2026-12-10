@@ -790,6 +790,13 @@ func (e *Engine) IsPlannerBusy(taskID string) bool {
 	return ok && v.(bool)
 }
 
+// hasPlannerMessages reports whether an operator message is waiting.
+func (e *Engine) hasPlannerMessages(taskID string) bool {
+	e.plannerMsgMu.Lock()
+	defer e.plannerMsgMu.Unlock()
+	return len(e.plannerMsgBox[taskID]) > 0
+}
+
 // drainPlannerMessages returns and clears the messages queued for this task.
 func (e *Engine) drainPlannerMessages(taskID string) []string {
 	e.plannerMsgMu.Lock()
@@ -1327,7 +1334,11 @@ func (e *Engine) plannerLoop(ctx context.Context, t *Task) {
 		// they do not accumulate and let the heartbeat supervise; the next edge
 		// after a goal opens or closes, or once the frontier drains and all
 		// workers are idle, plans for real.
-		if src == "edge" && t.PlanQuietMode && e.quietSkipEdge(t) {
+		// An operator message is never redundant: quiet mode suppresses a round
+		// that would decide nothing new, but a human asking something IS new
+		// input. Skipping here left the message waiting for the next heartbeat
+		// (up to ten minutes), which reads as "the planner never answered".
+		if src == "edge" && t.PlanQuietMode && !e.hasPlannerMessages(t.ID) && e.quietSkipEdge(t) {
 			t.drainTriggers()
 			log.Printf("[planner] task %s quiet: work in flight, goals unchanged, edge round skipped", t.ID)
 			return

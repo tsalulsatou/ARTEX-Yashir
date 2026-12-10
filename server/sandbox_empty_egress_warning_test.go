@@ -16,6 +16,7 @@ import (
 // sandbox is denied, with nothing in the UI saying why. The engine must warn
 // loudly when a task carries scope rows whose allowlist still comes up empty.
 func TestEmptyEgressScopeWarning(t *testing.T) {
+	denyByDefaultEgress(t)
 	dsn := strings.TrimSpace(os.Getenv("ARTEX_PG_DSN"))
 	if dsn == "" {
 		t.Skip("ARTEX_PG_DSN not set")

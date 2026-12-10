@@ -28,6 +28,7 @@ import (
 // companies (TaskCreateOptions.CompanyIDs) grant egress, with strict domain
 // suffix matching and deny-by-default when no approved scope exists.
 func TestSandboxScopeDriftBlockedAcrossProxyWebFetchAndBrowser(t *testing.T) {
+	denyByDefaultEgress(t)
 	dsn := strings.TrimSpace(os.Getenv("ARTEX_PG_DSN"))
 	if dsn == "" {
 		t.Skip("ARTEX_PG_DSN not set")

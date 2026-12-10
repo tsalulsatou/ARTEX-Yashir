@@ -36,15 +36,7 @@ function rich(s: string): React.ReactNode[] {
 
 export default function SystemSettingsPage() {
   const [state, dispatch] = React.useReducer(systemSettingsPageReducer, initialSystemSettingsPageState);
-  const {
-    loaded,
-    switches,
-    webSearch: webSearchState,
-    apiKeys,
-    globalProxy: globalProxyInput,
-    runtime,
-    requests,
-  } = state;
+  const { loaded, switches, webSearch: webSearchState, apiKeys, runtime, requests } = state;
   const { trafficCapture, agentTrafficBinding, injectPlanner, injectWorker, noaCompaction } = switches;
   const { enabled: webSearch, backend, proxy: proxyInput } = webSearchState;
   const { set: braveKeySet, input: braveKeyInput } = apiKeys.brave;
@@ -56,10 +48,8 @@ export default function SystemSettingsPage() {
   const savingTavilyKey = requests.tavilyKey.pending;
   const savingKeenableKey = requests.keenableKey.pending;
   const savingProxy = requests.proxy.pending;
-  const savingGlobalProxy = requests.globalProxy.pending;
   const savingWorkers = requests.workers.pending;
   const testing = requests.test.pending;
-  const testingGlobalProxy = requests.globalProxyTest.pending;
   // Pure frontend preference: bypasses /api/settings, reads and writes localStorage directly.
   const sendMode = useChatSendMode();
 
@@ -238,36 +228,7 @@ export default function SystemSettingsPage() {
       .finally(() => dispatch({ type: "request/finished", key: "proxy" }));
   };
 
-  const saveGlobalProxy = () => {
-    dispatch({ type: "request/started", key: "globalProxy" });
-    api
-      .setSettings({ global_proxy: globalProxyInput.trim() })
-      .then((s) => {
-        apply(s);
-        toast.success(
-          globalProxyInput.trim() ? t("Saved global proxy") : t("Cleared global proxy (direct connection)"),
-        );
-      })
-      .catch((e) => toast.error(t("Save failed: {error}", { error: (e as Error).message })))
-      .finally(() => dispatch({ type: "request/finished", key: "globalProxy" }));
-  };
-
   // Test the proxy currently in the field (the masked placeholder means the saved one). Saves nothing.
-  const testGlobalProxy = () => {
-    dispatch({ type: "request/started", key: "globalProxyTest" });
-    api
-      .testGlobalProxy(globalProxyInput.trim())
-      .then((r) => {
-        if (!r.ok) toast.error(t("Proxy test failed: {error}", { error: r.error || t("unknown error") }));
-        else if (r.ip)
-          toast.success(
-            t("Proxy test succeeded · {latency} ms · egress IP {ip}", { latency: r.latency_ms ?? 0, ip: r.ip }),
-          );
-        else toast.success(t("Proxy test succeeded · {latency} ms", { latency: r.latency_ms ?? 0 }));
-      })
-      .catch((e) => toast.error(t("Proxy test failed: {error}", { error: (e as Error).message })))
-      .finally(() => dispatch({ type: "request/finished", key: "globalProxyTest" }));
-  };
 
   // Run a real "test" search ("test") against the CURRENT form values (backend +
   // proxy + entered key), falling back to saved values server-side. Toasts result.
@@ -384,65 +345,6 @@ export default function SystemSettingsPage() {
               disabled={!loaded || saving}
               onCheckedChange={toggleAgentTrafficBinding}
             />
-          </CardContent>
-        </Card>
-
-        <Card className="mb-4 break-inside-avoid md:mb-6">
-          <CardHeader>
-            <CardTitle className="flex items-center gap-2 text-base">
-              <RadioTowerIcon className="size-4" />
-              {t("Global proxy")}
-            </CardTitle>
-            <CardDescription>
-              {rich(
-                t(
-                  "All agents' <b>target traffic</b> egresses through this proxy (hide the source IP / use a jump host). Supports <b>http / https / socks5</b>, optionally with <code>user:pass</code> authentication. Empty = direct connection.",
-                ),
-              )}
-              <br />
-              {rich(
-                t(
-                  "With <b>traffic capture</b> on, it acts as the recording proxy's <b>upstream</b> (traffic is still stored in full, then egresses through this proxy); with capture off, it is injected directly into the agent's bash / WebFetch egress. Independent of the web search proxy and the LLM proxy.",
-                ),
-              )}
-              <br />
-              {rich(
-                t(
-                  "<b>Note</b>: with <b>capture off</b>, socks5 relies on each CLI tool honoring <code>ALL_PROXY</code> (curl works; some tools may ignore it). If you mainly use socks5, enable traffic capture — on that path the MITM does the dialing itself, invisible to tools and reliably effective.",
-                ),
-              )}
-            </CardDescription>
-          </CardHeader>
-          <CardContent className="flex flex-col gap-2">
-            <Label htmlFor="global-proxy" className="text-sm font-normal text-muted-foreground">
-              {t("Proxy address")}
-            </Label>
-            <div className="flex items-center gap-2">
-              <Input
-                id="global-proxy"
-                autoComplete="off"
-                placeholder={t("socks5://user:pass@host:1080 or http://host:port (empty = direct)")}
-                value={globalProxyInput}
-                disabled={!loaded || savingGlobalProxy}
-                onChange={(e) => dispatch({ type: "globalProxyChanged", value: e.target.value })}
-              />
-              <Button
-                type="button"
-                variant="outline"
-                onClick={testGlobalProxy}
-                disabled={!loaded || testingGlobalProxy || !globalProxyInput.trim()}
-              >
-                {testingGlobalProxy ? t("Testing…") : t("Test connection")}
-              </Button>
-              <Button type="button" onClick={saveGlobalProxy} disabled={!loaded || savingGlobalProxy}>
-                {t("Save")}
-              </Button>
-            </div>
-            <p className="text-muted-foreground text-xs">
-              {globalProxyInput.trim()
-                ? t("Configured · all target traffic egresses through this proxy")
-                : t("Not configured · target traffic egresses directly")}
-            </p>
           </CardContent>
         </Card>
 

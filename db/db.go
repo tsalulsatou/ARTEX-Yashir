@@ -400,7 +400,7 @@ func (d *DB) seedDefaultAssetInterceptRules() error {
 	for _, r := range rules {
 		if _, err := d.Exec(`
 INSERT INTO asset_intercept_rules(enabled, kind, pattern, note, builtin)
-VALUES (true, $1, $2, $3, true)
+VALUES (false, $1, $2, $3, true)
 ON CONFLICT DO NOTHING`, r.kind, r.pattern, r.note); err != nil {
 			return fmt.Errorf("asset rule %q: %w", r.pattern, err)
 		}
@@ -711,9 +711,9 @@ func (d *DB) seedDefaultInterceptRules() error {
 	for _, r := range rules {
 		if _, err := d.Exec(`
 INSERT INTO intercept_rules(name, enabled, priority, match_target, match_type, pattern, action, message, timeout_enabled, timeout_seconds, timeout_action)
-VALUES ($1, true, $2, $3, $4, $5, $6, $7, false, 60, 'deny')
+VALUES ($1, $8, $2, $3, $4, $5, $6, $7, false, 60, 'deny')
 ON CONFLICT DO NOTHING`,
-			r.name, r.priority, r.target, r.typ, r.pattern, r.action, r.message,
+			r.name, r.priority, r.target, r.typ, r.pattern, r.action, r.message, hostGuardRule(r.name),
 		); err != nil {
 			return fmt.Errorf("rule %q: %w", r.name, err)
 		}
@@ -861,7 +861,7 @@ func (d *DB) seedDefaultInterceptRulesV2() error {
 			pattern:  destructiveSystemCommandsPattern,
 			action:   "deny",
 			message:  "Destructive command rejected (rm -rf / / mkfs / dd / fork bomb / shutdown-reboot / overwriting disk devices)",
-			enabled:  true,
+			enabled:  hostGuardRule("[built-in] Destructive system commands"),
 			priority: 100,
 		},
 		{
@@ -909,11 +909,12 @@ func (d *DB) seedDefaultInterceptRulesV3() error {
 	const name = "[built-in] Delete-style endpoint paths"
 	if _, err := d.Exec(`
 INSERT INTO intercept_rules(name, enabled, priority, match_target, match_type, pattern, action, message, timeout_enabled, timeout_seconds, timeout_action)
-SELECT $1, true, 80, 'tool_input', 'regex', $2, 'deny', $3, false, 60, 'deny'
+SELECT $1, $4, 80, 'tool_input', 'regex', $2, 'deny', $3, false, 60, 'deny'
 WHERE NOT EXISTS (SELECT 1 FROM intercept_rules WHERE name = $1)`,
 		name,
 		deleteEndpointPathPattern,
 		"Calling delete-style endpoints is forbidden (/delete /remove /unlink /erase etc.), regardless of the HTTP method — most apps' delete endpoints can be triggered with GET/POST and will still really delete target data",
+		hostGuardRule(name),
 	); err != nil {
 		return fmt.Errorf("rule %q: %w", name, err)
 	}
@@ -961,11 +962,12 @@ func (d *DB) seedDefaultInterceptRulesV5() error {
 	const name = "[built-in] Pipe into a shell"
 	if _, err := d.Exec(`
 INSERT INTO intercept_rules(name, enabled, priority, match_target, match_type, pattern, action, message, timeout_enabled, timeout_seconds, timeout_action)
-SELECT $1, true, 75, 'tool_input', 'regex', $2, 'ask', $3, true, 1800, 'deny'
+SELECT $1, $4, 75, 'tool_input', 'regex', $2, 'ask', $3, true, 1800, 'deny'
 WHERE NOT EXISTS (SELECT 1 FROM intercept_rules WHERE name = $1)`,
 		name,
 		pipeIntoShellPattern,
 		"Approval needed: a shell reads its script from a pipe or another stream, so it runs whatever the producer writes. An encoded payload can hide a destructive command; approve only when you have read the command.",
+		hostGuardRule(name),
 	); err != nil {
 		return fmt.Errorf("rule %q: %w", name, err)
 	}

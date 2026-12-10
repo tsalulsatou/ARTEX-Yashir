@@ -33,6 +33,7 @@ import (
 	"github.com/Autumn-27/artex/llmpolicy"
 	"github.com/Autumn-27/artex/llmpool"
 	"github.com/Autumn-27/artex/llmrec"
+	"github.com/Autumn-27/artex/proxymod"
 	"github.com/Autumn-27/artex/report"
 	"github.com/Autumn-27/artex/server/perm"
 	"github.com/Autumn-27/artex/traffic"
@@ -337,6 +338,19 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 		s.chatBridges = newChatBridgeRunner(m.pg)
 		s.chatBridges.handlers = s.chatBridgeHandlers
 		go s.chatBridges.Run(s.ctx)
+		// Proxy engine watchdog: a crash after startup would otherwise leave the
+		// published address pointing at a dead port until someone pressed Apply.
+		go s.m.proxyMod.Run(s.ctx, func(st proxymod.Status) {
+			log.Printf("[proxy-mod] recovered, republishing %s", st.Entry)
+			if st.Entry == "" {
+				return
+			}
+			if err := s.m.pg.SetManualGlobalProxy(st.Entry); err != nil {
+				log.Printf("[proxy-mod] republish failed: %v", err)
+				return
+			}
+			s.m.applyGlobalProxy(st.Entry)
+		})
 		if m.interceptor != nil {
 			go s.runChatBridgeApprovals(s.ctx) // approval requests pushed with Allow/Block buttons
 		}
@@ -900,14 +914,14 @@ func (s *Server) apiRoutes() *apiMux {
 	s.handle(mux, "POST /api/tasks/{id}/goals", perm.Authenticated, s.addGoal)                        // goal management: human-added goal (revives the task)
 	s.handle(mux, "PATCH /api/tasks/{id}/goals/{gid}", perm.Authenticated, s.editGoal)                // goal management: edit a goal (revives the task)
 	s.handle(mux, "DELETE /api/tasks/{id}/goals/{gid}", perm.Authenticated, s.deleteGoal)             // goal management: hard-delete a goal (no revival)
-	s.handle(mux, "GET /api/tasks/{id}/facts", perm.Authenticated, s.listFacts)                    // operator read/edit of the graph's facts
-	s.handle(mux, "POST /api/tasks/{id}/facts", perm.Authenticated, s.addFact)                      // operator-written fact (origin human)
-	s.handle(mux, "PATCH /api/tasks/{id}/facts/{fid}", perm.Authenticated, s.editFact)              // edit one fact's text
-	s.handle(mux, "DELETE /api/tasks/{id}/facts/{fid}", perm.Authenticated, s.deleteFact)           // clear a fact, keep the node (deleted_by_human)
-	s.handle(mux, "GET /api/tasks/{id}/hints", perm.Authenticated, s.listHints)                     // operator read/edit of the planner's hints
-	s.handle(mux, "POST /api/tasks/{id}/hints", perm.Authenticated, s.addHint)                      // operator-written hint (origin human)
-	s.handle(mux, "PATCH /api/tasks/{id}/hints/{hid}", perm.Authenticated, s.editHint)              // edit one hint
-	s.handle(mux, "DELETE /api/tasks/{id}/hints/{hid}", perm.Authenticated, s.deleteHint)           // hard-delete one hint
+	s.handle(mux, "GET /api/tasks/{id}/facts", perm.Authenticated, s.listFacts)                       // operator read/edit of the graph's facts
+	s.handle(mux, "POST /api/tasks/{id}/facts", perm.Authenticated, s.addFact)                        // operator-written fact (origin human)
+	s.handle(mux, "PATCH /api/tasks/{id}/facts/{fid}", perm.Authenticated, s.editFact)                // edit one fact's text
+	s.handle(mux, "DELETE /api/tasks/{id}/facts/{fid}", perm.Authenticated, s.deleteFact)             // clear a fact, keep the node (deleted_by_human)
+	s.handle(mux, "GET /api/tasks/{id}/hints", perm.Authenticated, s.listHints)                       // operator read/edit of the planner's hints
+	s.handle(mux, "POST /api/tasks/{id}/hints", perm.Authenticated, s.addHint)                        // operator-written hint (origin human)
+	s.handle(mux, "PATCH /api/tasks/{id}/hints/{hid}", perm.Authenticated, s.editHint)                // edit one hint
+	s.handle(mux, "DELETE /api/tasks/{id}/hints/{hid}", perm.Authenticated, s.deleteHint)             // hard-delete one hint
 	s.handle(mux, "GET /api/tasks/{id}/constraints", perm.Authenticated, s.listConstraints)           // constraint management: list this task's operation constraints
 	s.handle(mux, "POST /api/tasks/{id}/constraints", perm.Authenticated, s.addConstraint)            // constraint management: add a constraint (planner not notified)
 	s.handle(mux, "PATCH /api/tasks/{id}/constraints/{cid}", perm.Authenticated, s.editConstraint)    // constraint management: edit a constraint
@@ -919,7 +933,7 @@ func (s *Server) apiRoutes() *apiMux {
 	s.handle(mux, "GET /api/tasks/{id}/llm/resolution", perm.Authenticated, s.taskLLMResolutionHandler)
 	s.handle(mux, "POST /api/tasks/{id}/intents/{iid}/control", perm.Authenticated, s.controlIntent)
 	s.handle(mux, "POST /api/tasks/{id}/intents/{iid}/messages", perm.Authenticated, s.sendWorkerMessage)
-	s.handle(mux, "POST /api/tasks/{id}/intents/{iid}/steer", perm.Authenticated, s.steerIntent) // operator course-correction without interrupting the Worker
+	s.handle(mux, "POST /api/tasks/{id}/intents/{iid}/steer", perm.Authenticated, s.steerIntent)    // operator course-correction without interrupting the Worker
 	s.handle(mux, "POST /api/tasks/{id}/intents/{iid}/rerun", perm.Authenticated, s.rerunIntent)    // rerun one blocked/exhausted/stopped intent
 	s.handle(mux, "POST /api/tasks/{id}/intents/rerun-blocked", perm.Authenticated, s.rerunBlocked) // batch-rerun all blocked intents of this task
 	s.handle(mux, "POST /api/active", perm.Authenticated, s.setActive)
@@ -1021,9 +1035,9 @@ func (s *Server) apiRoutes() *apiMux {
 	s.handle(mux, "POST /api/chat/upload", perm.Authenticated, s.chatUpload) // upload method 1: files land in uploads/ under the conversation/task work dir
 	s.handle(mux, "GET /api/tasks/{id}/chat/status", perm.Authenticated, s.taskChatStatus)
 	s.handle(mux, "POST /api/tasks/{id}/chat/stop", perm.Authenticated, s.stopChat)
-	s.handle(mux, "POST /api/tasks/{id}/chat/steer", perm.Authenticated, s.steerMainChat)       // operator course-correction for a running main-agent turn
+	s.handle(mux, "POST /api/tasks/{id}/chat/steer", perm.Authenticated, s.steerMainChat)                // operator course-correction for a running main-agent turn
 	s.handle(mux, "DELETE /api/tasks/{id}/chat/sessions/{seg}", perm.Authenticated, s.deleteMainSession) // delete one main-agent conversation segment (rows + transcript)
-	s.handle(mux, "POST /api/tasks/{id}/planner/message", perm.Authenticated, s.messagePlanner) // operator message: wakes the planner and becomes its next round's input
+	s.handle(mux, "POST /api/tasks/{id}/planner/message", perm.Authenticated, s.messagePlanner)          // operator message: wakes the planner and becomes its next round's input
 
 	// --- Admin API (PostgreSQL data source; new database & admin console plan) ---
 	s.handle(mux, "DELETE /api/tasks/{id}", perm.Authenticated, s.pgDeleteTask)
@@ -1134,6 +1148,16 @@ func (s *Server) apiRoutes() *apiMux {
 	s.handle(mux, "PATCH /api/proxy-pool/{id}", perm.Authenticated, s.proxyPoolUpdate)
 	s.handle(mux, "DELETE /api/proxy-pool/{id}", perm.Authenticated, s.proxyPoolDelete)
 	s.handle(mux, "POST /api/proxy-pool/{id}/activate", perm.Authenticated, s.proxyPoolActivate)
+	// Built-in proxy module: mihomo / Tor, their composition, and the
+	// subscription that feeds mihomo.
+	s.handle(mux, "GET /api/proxy", perm.Authenticated, s.proxyGet)
+	s.handle(mux, "PUT /api/proxy", perm.Authenticated, s.proxyPut)
+	s.handle(mux, "POST /api/proxy/apply", perm.Authenticated, s.proxyApply)
+	s.handle(mux, "POST /api/proxy/stop", perm.Authenticated, s.proxyStop)
+	s.handle(mux, "POST /api/proxy/subscription/fetch", perm.Authenticated, s.proxySubscriptionFetch)
+	s.handle(mux, "POST /api/proxy/nodes/test", perm.Authenticated, s.proxyNodesTest)
+	s.handle(mux, "POST /api/proxy/engines/{name}/start", perm.Authenticated, s.proxyEngineStart)
+	s.handle(mux, "POST /api/proxy/engines/{name}/stop", perm.Authenticated, s.proxyEngineStop)
 
 	// capture-proxy constrained Go tampering hooks (P4.2, operator-only, opt-in via ARTEX_TAMPER_HOOKS_ENABLED)
 	s.handle(mux, "GET /api/traffic/hooks", perm.Authenticated, s.tamperListHooks)
@@ -1336,6 +1360,8 @@ func (s *Server) listTasks(w http.ResponseWriter, r *http.Request) {
 		}
 		dto := taskDTO(t, s.resolvedTaskStatus(t))
 		dto.PlannerPaused = s.engine.IsPlannerHeld(t.ID)
+		dto.PlannerBusy = s.engine.IsPlannerBusy(t.ID)
+		dto.PlannerBusy = s.engine.IsPlannerBusy(t.ID)
 		applyTaskArchiveBlocker(&dto, archiveBlockers)
 		s.applyTaskMetrics(&dto, t, metrics[t.ExpID])
 		dtos = append(dtos, dto)
@@ -2276,6 +2302,7 @@ func (s *Server) getTask(w http.ResponseWriter, r *http.Request) {
 	}
 	dto := taskDTO(t, s.resolvedTaskStatus(t))
 	dto.PlannerPaused = s.engine.IsPlannerHeld(t.ID)
+	dto.PlannerBusy = s.engine.IsPlannerBusy(t.ID)
 	metrics, err := s.m.PG().TaskListMetrics(t.ExpID)
 	if err != nil {
 		log.Printf("[tasks] detail metrics query failed for %s — metrics zeroed: %v", t.ID, err)
@@ -4590,7 +4617,9 @@ func (s *Server) testGlobalProxy(w http.ResponseWriter, r *http.Request) {
 	}
 	tr := &http.Transport{Proxy: http.ProxyURL(pu), DisableKeepAlives: true}
 	defer tr.CloseIdleConnections()
-	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
+	// A chained upstream (Tor, a multi-hop relay) can spend tens of seconds on
+	// its first circuit; 15s made a working proxy look broken.
+	ctx, cancel := context.WithTimeout(r.Context(), 40*time.Second)
 	defer cancel()
 	hreq, err := http.NewRequestWithContext(ctx, http.MethodGet, globalProxyTestURL, nil)
 	if err != nil {
@@ -4604,7 +4633,7 @@ func (s *Server) testGlobalProxy(w http.ResponseWriter, r *http.Request) {
 		// response line (for example a 407 on an HTTPS CONNECT comes back here).
 		msg := "could not connect through the proxy"
 		if errors.Is(err, context.DeadlineExceeded) {
-			msg = "proxy did not respond within 15s"
+			msg = "proxy did not respond within 40s"
 		}
 		writeJSON(w, 200, map[string]any{"ok": false, "error": msg})
 		return

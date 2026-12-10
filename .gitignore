@@ -72,3 +72,10 @@ posture-runs/
 
 # benchmark runner output (one dir per run)
 benchmark-results/
+
+# proxy engine build output (cargo target is ~2 GB; the .so is produced at build time)
+proxymod/artishim/target/
+*.so
+# frontend static export (built by Dockerfile / npm run build:static)
+web/out/
+server/webui/dist/

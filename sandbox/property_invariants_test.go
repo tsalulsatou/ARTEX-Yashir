@@ -164,7 +164,9 @@ func TestPropertyValidateInvariants(t *testing.T) {
 		}
 		s := string(b)
 		_, got := canonScopeDomain(s)
-		want := len(s) <= 253 && scopeDomainRE.MatchString(s)
+		// "*" is the allow-all marker: a scope entry the hostname regex does
+		// not express.
+		want := len(s) <= 253 && (s == "*" || scopeDomainRE.MatchString(s))
 		if got != want {
 			t.Fatalf("canonScopeDomain(%q) = %v, want regex=%v", s, got, want)
 		}

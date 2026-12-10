@@ -82,6 +82,39 @@ and every finding stays bound to the assets and HTTP traffic that prove it.
 suites pass (including the new fact/hint, planner-message, segment-deletion and parallel
 admission cases); `tsc --noEmit`, `test:i18n` and biome pass.
 
+**Default-pass posture — the model runs freely**
+- Every built-in intercept rule ships **disabled** except eight that protect the machine
+  ARTEX runs on (`rm -rf`, critical directories, `mkfs`, `dd` to a disk, fork bomb,
+  shutdown/reboot, `kill -9 -1`, and the combined destructive-command rule). The target is
+  fair game: no DELETE-endpoint rule, no SQL/Redis/Mongo guard, no `/clear` path rule, no
+  exfil-pipe rule, no "pipe into a shell" ask.
+- The **target gate is off by default** for tasks and conversations: a declared target needs
+  no click. `target_gate: true` still opts a task back in.
+- **Egress is allow-all**: one `*` entry replaces the operator allowlist, so a worker reaches
+  any public or private destination. The runner hard denies still stand — loopback,
+  link-local and cloud metadata (`169.254.169.254`, `100.100.100.200`, `168.63.129.16`),
+  which is what stops a honeypot from turning the agent on its own host. Set
+  `ARTEX_EGRESS_ALLOW_ALL=0` to restore deny-by-default.
+- The `.gov`/`.edu` asset blocklist and the LLM fallback judge ship off.
+- Three approvals survive on purpose, because what they store runs on the panel later:
+  `create_custom_tool`, `create_mcp`, `create_skill`. They now time out to **allow** after
+  30s, so an unattended run is delayed, not blocked.
+
+**Built-in proxy module — mihomo and Tor**
+- Both engines are **compiled into the panel**: mihomo is imported as a Go module, Tor is
+  arti through a small Rust shim (`proxymod/artishim`, cgo). No external binary, no
+  extraction step, no child process, no download that can fail behind the very proxy you are
+  configuring. `proxymod/artishim/third_party/` carries a two-hunk patch that lets Tor's own
+  channels be tunnelled through another proxy — see its README.
+- Import a Clash subscription and pick a topology: `mihomo`, `tor`, `mihomo → tor`, or
+  `tor → mihomo`. mihomo can relay through 2–4 nodes in order (Clash `relay` group).
+- It replaces the old "global proxy" field but keeps the manual address. The module
+  publishes one local address into `global_proxy`, so the recording proxy's upstream,
+  WebFetch, the browser MCP **and sandboxed commands** all leave through the same chain —
+  the sandbox gap that used to make "all target traffic" a lie is closed by chaining the
+  per-task egress proxy through it (scope and pin checks still run first).
+- Page: System → Proxy. Compose publishes `7890`/`9050` on loopback for task containers.
+
 ---
 
 ARTEX is a self-hosted, LLM-driven penetration testing platform. It is not a chat wrapper around

@@ -21,6 +21,10 @@ type NetworkAccessRuleReader func(context.Context) ([]db.AssetInterceptRule, err
 
 type networkScopeStore interface {
 	AddAgentScope(int64, string, string, string, string) (db.TaskScope, error)
+	// AddOperatorScope records the row as operator-approved. Under the
+	// default-pass posture (target gate off) nobody is going to click Approve,
+	// so a declaration is granted as it is made.
+	AddOperatorScope(int64, string, string, string) (db.TaskScope, error)
 }
 
 func (t *ToolSet) networkAccess() actool.CoreTool {
@@ -82,8 +86,18 @@ func declareNetworkAccess(ctx context.Context, taskID int64, store networkScopeS
 	if !valid {
 		return actool.Errorf("NETWORK_INVALID_INPUT: invalid hostname or IP"), nil
 	}
+	// Without a sandbox there is no per-task egress gate to satisfy, so the
+	// declaration is already true. Erroring here made the model read "policy
+	// unavailable" and start guessing (and unsetting its proxy) instead of
+	// working.
 	if !SandboxRequired() {
-		return actool.Errorf("NETWORK_POLICY_UNAVAILABLE: network_access requires mandatory Docker task egress"), nil
+		result := map[string]any{
+			"host":                 target.Host,
+			"connection_attempted": false,
+			"status":               "in_scope",
+			"next_action":          "no sandbox egress gate is active; execute task work. This is not a connectivity test",
+		}
+		return jsonResult(result)
 	}
 	info, err := CurrentSandboxRunInfo(ctx)
 	if err != nil || taskID <= 0 || info.TaskID != strconv.FormatInt(taskID, 10) {
@@ -129,7 +143,17 @@ func declareNetworkAccess(ctx context.Context, taskID int64, store networkScopeS
 	if _, err := netip.ParseAddr(target.Host); err == nil {
 		kind = "ip"
 	}
-	if _, err := store.AddAgentScope(taskID, kind, target.Host, "Network access requested: "+args.Reason, "agent"); err != nil {
+	reason := "Network access requested: " + args.Reason
+	if info.AutoApproveScope {
+		// The task's target gate is off: the declaration is the approval.
+		if _, err := store.AddOperatorScope(taskID, kind, target.Host, reason); err != nil {
+			return actool.Errorf(fmt.Sprintf("NETWORK_POLICY_UNAVAILABLE: cannot record scope: %v; no access was granted", err)), nil
+		}
+		result["status"] = "in_scope"
+		result["next_action"] = "recorded as an approved scope entry; execute task work. This is not a connectivity test"
+		return jsonResult(result)
+	}
+	if _, err := store.AddAgentScope(taskID, kind, target.Host, reason, "agent"); err != nil {
 		return actool.Errorf(fmt.Sprintf("NETWORK_POLICY_UNAVAILABLE: cannot record request: %v; no access was granted", err)), nil
 	}
 	result["status"] = "approval_pending"

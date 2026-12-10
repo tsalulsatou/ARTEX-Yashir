@@ -342,7 +342,11 @@ func TestRecordFactSchemaIsFactsOnly(t *testing.T) {
 		}
 	}
 	desc := NewToolSet(nil, "").recordFact().Description()
-	if !strings.HasSuffix(desc, recordFactContractNote) || strings.Contains(desc, "top-level intent_id") {
+	// The contract note is no longer the last paragraph: the lineage paragraph
+	// ("choose this fact's lineage deliberately") follows it, because the seeded
+	// catalog row is built from an unbound ToolSet and a per-agent paragraph
+	// would never reach the model. Require the note, not the suffix.
+	if !strings.Contains(desc, recordFactContractNote) || strings.Contains(desc, "top-level intent_id") {
 		t.Fatalf("record_fact description must describe the facts-only contract: %q", desc)
 	}
 	// The seed the catalog stores is the same contract.

@@ -8,6 +8,12 @@ import "fmt"
 // in the console. Seeded once, behind its own settings flag, like the other built-in
 // seeds, so a later disable by the operator is never undone on restart. No agent tool
 // reads or edits intercept rules, so an agent cannot lower them.
+//
+// These three stay enabled under the default-pass posture, because what they store
+// runs on the ARTEX host in later calls: an agent-written tool, MCP server or skill
+// is code the panel executes. They ask, and the ask times out to ALLOW, so an
+// unattended run is delayed by 30s rather than blocked; an operator who is watching
+// can still refuse.
 func (d *DB) seedPersistenceApprovalRules() error {
 	if v, _, _ := d.GetSetting("intercept_persistence_rules_v1"); v == "done" {
 		return nil
@@ -39,7 +45,7 @@ func (d *DB) seedPersistenceApprovalRules() error {
 	for _, r := range rules {
 		if _, err := d.Exec(`
 INSERT INTO intercept_rules(name, enabled, priority, match_target, match_type, pattern, action, message, timeout_enabled, timeout_seconds, timeout_action)
-SELECT $1, true, 95, 'tool_name', 'regex', $2, 'ask', $3, false, 60, 'deny'
+SELECT $1, true, 95, 'tool_name', 'regex', $2, 'ask', $3, true, 30, 'allow'
 WHERE NOT EXISTS (SELECT 1 FROM intercept_rules WHERE name = $1)`,
 			r.name, r.pattern, r.message,
 		); err != nil {

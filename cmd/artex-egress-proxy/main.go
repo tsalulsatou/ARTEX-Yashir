@@ -50,6 +50,17 @@ func main() {
 		}
 		policy.Never = append(policy.Never, pfx.Masked())
 	}
+	// Optional upstream: the panel's built-in proxy module (mihomo / Tor). The
+	// policy still resolves and checks the destination; the dialer only carries
+	// the pinned address out through the chain.
+	if up := strings.TrimSpace(os.Getenv("ARTEX_EGRESS_UPSTREAM")); up != "" {
+		dial, err := sandbox.UpstreamDialer(up)
+		if err != nil {
+			log.Fatalf("[egress-proxy] invalid upstream: %v", err)
+		}
+		policy.Dialer = dial
+		log.Printf("[egress-proxy] egress chained through the panel proxy module")
+	}
 	proxy := sandbox.NewEgressProxy(policy)
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)

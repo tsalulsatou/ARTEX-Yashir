@@ -455,10 +455,12 @@ function WorkerAssetBadge({ assets }: { assets: IntentAsset[] }) {
 export function SessionsTab({
   taskId,
   taskPaused = false,
+  plannerBusy = false,
   pendingIntercepts,
 }: {
   taskId: string;
   taskPaused?: boolean;
+  plannerBusy?: boolean;
   pendingIntercepts: InterceptPendingSummary["agents"];
 }) {
   const approvalFocus = useApprovalFocus({ taskId });
@@ -1400,6 +1402,15 @@ export function SessionsTab({
   // messagePlanner behaves like a message to a Worker: a planning round that is
   // running gets steered (before its next tool call), an idle planner is woken and
   // starts a round with this text.
+  // pausePlanner is the planner's "stop": dispatch halts, running workers keep
+  // going, so the round in flight finishes instead of being thrown away.
+  function pausePlanner() {
+    api
+      .controlTask(taskId, "pause_planner")
+      .then(() => toast.success(t("Planner paused")))
+      .catch((e: Error) => toast.error(t("Failed: {error}", { error: e.message })));
+  }
+
   function messagePlanner() {
     const text = plannerMessage.trim();
     if (!text || steeringPlanner) return;
@@ -1998,17 +2009,29 @@ export function SessionsTab({
                       </InputGroupButton>
                     )}
                     {mainBusy ? (
-                      <InputGroupButton
-                        className="ml-auto"
-                        size="icon-xs"
-                        variant="destructive"
-                        onClick={stop}
-                        disabled={stopping}
-                        title={t("Stop current execution")}
-                        aria-label={t("Stop current execution")}
-                      >
-                        {stopping ? <Loader2Icon className="animate-spin" /> : <SquareIcon />}
-                      </InputGroupButton>
+                      <>
+                        <InputGroupButton
+                          className="ml-auto"
+                          size="icon-xs"
+                          variant="default"
+                          onClick={steerMain}
+                          disabled={steeringMain || !input.trim()}
+                          title={t("Steer without interrupting: delivered before the agent's next step")}
+                          aria-label={t("Steer without interrupting")}
+                        >
+                          {steeringMain ? <Loader2Icon className="animate-spin" /> : <ArrowUpIcon />}
+                        </InputGroupButton>
+                        <InputGroupButton
+                          size="icon-xs"
+                          variant="destructive"
+                          onClick={stop}
+                          disabled={stopping}
+                          title={t("Stop current execution")}
+                          aria-label={t("Stop current execution")}
+                        >
+                          {stopping ? <Loader2Icon className="animate-spin" /> : <SquareIcon />}
+                        </InputGroupButton>
+                      </>
                     ) : (
                       <InputGroupButton
                         className="ml-auto"
@@ -2151,14 +2174,39 @@ export function SessionsTab({
                   }}
                   disabled={steeringPlanner}
                 />
-                <Button
-                  size="sm"
-                  variant="outline"
-                  disabled={steeringPlanner || !plannerMessage.trim()}
-                  onClick={messagePlanner}
-                >
-                  {t("Send")}
-                </Button>
+                {plannerBusy ? (
+                  <>
+                    <Button
+                      size="sm"
+                      variant="default"
+                      disabled={steeringPlanner || !plannerMessage.trim()}
+                      onClick={messagePlanner}
+                      title={t("Steer without interrupting: delivered before the planner's next step")}
+                    >
+                      {steeringPlanner ? <Loader2Icon className="animate-spin" /> : <ArrowUpIcon />}
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant="destructive"
+                      onClick={pausePlanner}
+                      title={t("Stop planning: no new rounds; running workers continue")}
+                      aria-label={t("Stop planning")}
+                    >
+                      <SquareIcon />
+                    </Button>
+                  </>
+                ) : (
+                  <Button
+                    size="sm"
+                    variant="default"
+                    disabled={steeringPlanner || !plannerMessage.trim()}
+                    onClick={messagePlanner}
+                    title={t("Send message")}
+                    aria-label={t("Send message")}
+                  >
+                    {steeringPlanner ? <Loader2Icon className="animate-spin" /> : <ArrowUpIcon />}
+                  </Button>
+                )}
               </div>
             ) : (
               <div className="flex items-center border-t px-4 py-2">
