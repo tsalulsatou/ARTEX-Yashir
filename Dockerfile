@@ -23,6 +23,20 @@ RUN --mount=type=cache,target=/root/.npm npm ci --ignore-scripts
 COPY web/ ./
 RUN --mount=type=cache,target=/src/web/.next/cache npm run build:static
 
+# ------------------------------------------------------------ Tor engine ---
+# arti is a Rust library reached through cgo, so it is built here and handed to
+# the Go stage. Only linux/amd64 is supported: another target builds without it
+# (the panel then reports the engine as unavailable rather than failing).
+FROM --platform=$BUILDPLATFORM rust:1-slim-bookworm AS artishim
+RUN set -eux; \
+    apt-get update; \
+    apt-get install -y --no-install-recommends pkg-config libsqlite3-dev; \
+    rm -rf /var/lib/apt/lists/*
+WORKDIR /src/proxymod/artishim
+COPY proxymod/artishim/ ./
+RUN --mount=type=cache,target=/usr/local/cargo/registry \
+    cargo build --release
+
 # ------------------------------------------------------------- Go binary ---
 # Pinned to the exact Go release go.mod requires. The official image sets
 # GOTOOLCHAIN=local, so a floating 1.26 tag that lags go.mod fails the build;
@@ -35,6 +49,8 @@ RUN go mod download
 COPY . .
 # Reuse the frontend built above; build.sh skips its own frontend step.
 COPY --from=web /src/web/out ./server/webui/dist
+# cgo links against the shim, and build.sh enables cgo when it finds it.
+COPY --from=artishim /src/proxymod/artishim/target/release/libartex_arti.so ./proxymod/artishim/target/release/libartex_arti.so
 ARG ARTEX_VERSION=dev
 ARG ARTEX_REVISION=
 ARG TARGETOS
@@ -313,6 +329,9 @@ RUN groupadd --gid 10001 artex-exec \
        --shell /usr/sbin/nologin artex-exec
 # Binary compiled from source in the build stage above.
 COPY --from=build /out/artex /app/artex
+# The Tor engine's shared library, next to the binary: the cgo link records an
+# $ORIGIN rpath, so the loader finds it without LD_LIBRARY_PATH.
+COPY --from=artishim /src/proxymod/artishim/target/release/libartex_arti.so /app/libartex_arti.so
 # Daemon startup script: relaunches the process after a crash and forwards SIGTERM
 # to artex — docker stop only signals PID 1; without forwarding, artex never receives it,
 # cannot shut down gracefully, and is hard-killed by SIGKILL after 10 seconds.

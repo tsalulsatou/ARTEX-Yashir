@@ -232,8 +232,19 @@ build_target() {
   info "Compiling ${goos}/${goarch}, version ${ARTEX_BUILD_VERSION}${ARTEX_REVISION:+ (${ARTEX_REVISION:0:12})}"
   LDFLAGS="-s -w -buildid= -X main.version=${ARTEX_BUILD_VERSION}"
   [ -n "${ARTEX_REVISION:-}" ] && LDFLAGS="${LDFLAGS} -X main.revision=${ARTEX_REVISION}"
+  # The Tor engine (arti) is a Rust library reached through cgo, so the build
+  # needs CGO and the shim's shared object. cgo cannot cross-compile without a
+  # target toolchain, so it is enabled only when the target matches the host and
+  # the shim was built; otherwise the binary still builds and reports the engine
+  # as unavailable instead of failing the whole build.
+  local cgo=0 shim="proxymod/artishim/target/release/libartex_arti.so"
+  if [ -f "$shim" ] && [ "$goos" = "$(go env GOHOSTOS)" ] && [ "$goarch" = "$(go env GOHOSTARCH)" ]; then
+    cgo=1
+  elif [ "$goos/$goarch" = "linux/amd64" ]; then
+    warn "proxymod/artishim/target/release/libartex_arti.so is missing: building without the Tor engine"
+  fi
   GOSUMDB="$ARTEX_GOSUMDB" \
-  CGO_ENABLED=0 \
+  CGO_ENABLED="$cgo" \
   GOOS="$goos" \
   GOARCH="$goarch" \
   go build \

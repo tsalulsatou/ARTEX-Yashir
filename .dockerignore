@@ -24,3 +24,6 @@ bench/seed_v2.sh
 wordlists/.cache
 wordlists/upstream
 wordlists/seclists
+# cargo build output: 2 GB of local artefacts; the Dockerfile builds it in its
+# own stage
+proxymod/artishim/target

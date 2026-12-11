@@ -349,6 +349,28 @@ JSON
   ok "config.json generated (mode 0600)"
 }
 
+# build_tor_engine compiles the arti shim the panel links against. Without it the
+# binary still builds, but the Tor engine is unavailable at runtime, so a failure
+# here is a warning rather than a hard stop.
+build_tor_engine(){
+  local shim="proxymod/artishim/target/release/libartex_arti.so"
+  if ! command -v cargo >/dev/null 2>&1; then
+    warn "Rust/cargo not detected: building WITHOUT the Tor engine (arti)."
+    warn "Install it with https://rustup.rs plus pkg-config and libsqlite3-dev to enable Tor."
+    return 0
+  fi
+  if ! pkg-config --exists sqlite3 2>/dev/null; then
+    warn "libsqlite3-dev / pkg-config missing: building WITHOUT the Tor engine (arti)."
+    return 0
+  fi
+  info "building the Tor engine (arti, Rust)..."
+  if ( cd proxymod/artishim && cargo build --release ); then
+    ok "Tor engine built: ${shim}"
+  else
+    warn "the Tor engine failed to build; continuing without it"
+  fi
+}
+
 # build_binary compiles ./artex, embedding the frontend when npm is available.
 build_binary(){
   command -v go >/dev/null 2>&1 || die "Go not detected; please install Go (>=1.26) first: https://go.dev/dl/"
@@ -356,16 +378,23 @@ build_binary(){
   stamp_version
   LDFLAGS="-X main.version=${BUILD_VERSION}"
   [ -n "${BUILD_REVISION}" ] && LDFLAGS="${LDFLAGS} -X main.revision=${BUILD_REVISION}"
+  build_tor_engine
+  local cgo=0
+  [ -f proxymod/artishim/target/release/libartex_arti.so ] && cgo=1
 
   if command -v npm >/dev/null 2>&1; then
     info "building frontend static assets..."
     ( cd web && npm ci --ignore-scripts && npm run build:static )
     rm -rf server/webui/dist && mkdir -p server/webui && cp -r web/out server/webui/dist
     info "compiling embedded single binary..."
-    CGO_ENABLED=0 go build -tags embedui -trimpath -ldflags "${LDFLAGS}" -o artex ./cmd/artex
+    CGO_ENABLED="$cgo" go build -tags embedui -trimpath -ldflags "${LDFLAGS}" -o artex ./cmd/artex
   else
     warn "npm not detected: building a backend WITHOUT the embedded frontend (run npm run dev separately for the frontend)"
-    CGO_ENABLED=0 go build -ldflags "${LDFLAGS}" -o artex ./cmd/artex
+    CGO_ENABLED="$cgo" go build -ldflags "${LDFLAGS}" -o artex ./cmd/artex
+  fi
+  if [ "$cgo" = "1" ]; then
+    # The cgo link records an $ORIGIN rpath: the loader looks beside the binary.
+    cp proxymod/artishim/target/release/libartex_arti.so ./libartex_arti.so
   fi
   ok "build complete → ./artex"
 }
