@@ -43,3 +43,18 @@ func TestHasPlannerMessages(t *testing.T) {
 		t.Fatal("message leaked to another task")
 	}
 }
+
+// A task container cannot use the panel's loopback: 127.0.0.1 there is the
+// container itself. The deployment names the address it can reach, and the
+// stored setting still wins over it.
+func TestSandboxUpstreamProxyAdvertise(t *testing.T) {
+	t.Setenv("ARTEX_PROXY_MODULE_ADVERTISE", "artex")
+	if got := sandboxUpstreamProxy(nil); got != "" {
+		t.Fatalf("no database should mean no upstream, got %q", got)
+	}
+	// Without a database the setting read is skipped, so exercise the pure
+	// formatting through the helper the module uses.
+	if got := proxyModuleEntry("artex", "socks5", 9050); got != "socks5://artex:9050" {
+		t.Fatalf("entry = %q", got)
+	}
+}

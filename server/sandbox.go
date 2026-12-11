@@ -292,6 +292,10 @@ func emptyEgressScopeWarning(pg *db.DB, tid int64, info agent.SandboxRunInfo) st
 // the panel is reachable by name can set it to that name.
 const proxyModuleAdvertiseSetting = "proxy_module_advertise"
 
+// proxyModuleAdvertiseEnv is the deployment default for the address a task
+// container uses to reach the module.
+const proxyModuleAdvertiseEnv = "ARTEX_PROXY_MODULE_ADVERTISE"
+
 // sandboxUpstreamProxy returns the address a task's egress proxy should chain
 // through, or "" when the panel runs no built-in proxy module.
 func sandboxUpstreamProxy(pg *db.DB) string {
@@ -315,11 +319,23 @@ func sandboxUpstreamProxy(pg *db.DB) string {
 	if err != nil {
 		return ""
 	}
+	// Where a task container reaches the module. The stored setting wins; the
+	// environment supplies the deployment default. host.docker.internal works
+	// when the panel runs on the host, but a panel in a container is only
+	// reachable through a shared docker network — compose sets its service name.
 	host := "host.docker.internal"
+	if v := strings.TrimSpace(os.Getenv(proxyModuleAdvertiseEnv)); v != "" {
+		host = v
+	}
 	if v, ok, err := pg.GetSetting(proxyModuleAdvertiseSetting); err == nil && ok && strings.TrimSpace(v) != "" {
 		host = strings.TrimSpace(v)
 	}
-	return fmt.Sprintf("socks5://%s:%d", host, mode.EntryPort(cfg))
+	return proxyModuleEntry(host, "socks5", mode.EntryPort(cfg))
+}
+
+// proxyModuleEntry formats the address a task container dials.
+func proxyModuleEntry(host, scheme string, port int) string {
+	return fmt.Sprintf("%s://%s:%d", scheme, host, port)
 }
 
 // taskTargetGate reports whether the task still asks a human to approve asset
