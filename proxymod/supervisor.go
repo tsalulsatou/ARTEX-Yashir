@@ -76,13 +76,13 @@ func (s *Supervisor) Apply(cfg Config, sub Subscription) (Status, error) {
 		if err := s.mihomo.apply(c, sub); err != nil {
 			errs = append(errs, err)
 		}
-		if err := s.tor.start(c.TorPort, filepath.Join(s.dir, "arti"), fmt.Sprintf("socks5://127.0.0.1:%d", c.MihomoPort)); err != nil {
+		if err := s.tor.start(c.TorPort, filepath.Join(s.dir, "arti"), fmt.Sprintf("socks5://127.0.0.1:%d", c.MihomoPort), c.BindAll); err != nil {
 			errs = append(errs, err)
 		}
 		return s.statusLocked(c), errors.Join(errs...)
 	}
 	if c.Mode.UsesTor() {
-		if err := s.tor.start(c.TorPort, filepath.Join(s.dir, "arti"), ""); err != nil {
+		if err := s.tor.start(c.TorPort, filepath.Join(s.dir, "arti"), "", c.BindAll); err != nil {
 			errs = append(errs, err)
 		}
 	} else {

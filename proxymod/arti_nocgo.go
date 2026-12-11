@@ -16,7 +16,7 @@ type artiEngine struct {
 
 func newArtiEngine() *artiEngine { return &artiEngine{logs: newLogRing(10)} }
 
-func (e *artiEngine) start(port int, stateDir, outbound string) error {
+func (e *artiEngine) start(port int, stateDir, outbound string, bindAll bool) error {
 	e.port = port
 	e.lastErr = "built without cgo: the arti engine is unavailable"
 	e.logs.add(e.lastErr)

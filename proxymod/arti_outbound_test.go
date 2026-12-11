@@ -22,7 +22,7 @@ func TestArtiRequiresItsOutboundProxy(t *testing.T) {
 	// retrying forever like a black-holed proxy would.
 	e := newArtiEngine()
 	done := make(chan error, 1)
-	go func() { done <- e.start(freeTCPPort(t), dir, "socks5://127.0.0.1:9") }()
+	go func() { done <- e.start(freeTCPPort(t), dir, "socks5://127.0.0.1:9", false) }()
 
 	select {
 	case err := <-done:

@@ -91,7 +91,7 @@ func (s *Supervisor) StartTor(c Config) error {
 	if err != nil {
 		return err
 	}
-	return s.tor.start(cn.TorPort, cn.Dir+"/proxy/arti", "")
+	return s.tor.start(cn.TorPort, cn.Dir+"/proxy/arti", "", cn.BindAll)
 }
 
 // StopTor marks arti stopped.

@@ -6,7 +6,7 @@ package proxymod
 #cgo LDFLAGS: -L${SRCDIR}/artishim/target/release -lartex_arti -Wl,-rpath,$$ORIGIN -Wl,-rpath,${SRCDIR}/artishim/target/release
 #include <stdlib.h>
 
-int artex_arti_start(int port, const char* state_dir, const char* outbound_proxy);
+int artex_arti_start(int port, const char* state_dir, const char* outbound_proxy, const char* listen_host);
 int artex_arti_ready(void);
 const char* artex_arti_last_error(void);
 */
@@ -30,6 +30,7 @@ type artiEngine struct {
 	running  bool
 	port     int
 	outbound string
+	bindAll  bool
 	lastErr  string
 	logs     *logRing
 }
@@ -41,9 +42,9 @@ func newArtiEngine() *artiEngine {
 // start bootstraps arti on port. Bootstrap is slow (tens of seconds) and the
 // shim's call blocks until it finishes, so it runs on a goroutine; callers poll
 // status.
-func (e *artiEngine) start(port int, stateDir, outbound string) error {
+func (e *artiEngine) start(port int, stateDir, outbound string, bindAll bool) error {
 	e.mu.Lock()
-	if e.running && e.port == port && e.outbound == outbound {
+	if e.running && e.port == port && e.outbound == outbound && e.bindAll == bindAll {
 		e.mu.Unlock()
 		return nil
 	}
@@ -61,8 +62,14 @@ func (e *artiEngine) start(port int, stateDir, outbound string) error {
 	// channel through that proxy (the patched arti-client setter).
 	co := C.CString(outbound)
 	defer C.free(unsafe.Pointer(co))
+	host := "127.0.0.1"
+	if bindAll {
+		host = "0.0.0.0"
+	}
+	ch := C.CString(host)
+	defer C.free(unsafe.Pointer(ch))
 
-	rc := C.artex_arti_start(C.int(port), cs, co)
+	rc := C.artex_arti_start(C.int(port), cs, co, ch)
 
 	e.mu.Lock()
 	e.starting = false
@@ -77,7 +84,7 @@ func (e *artiEngine) start(port int, stateDir, outbound string) error {
 		e.mu.Unlock()
 		return fmt.Errorf("arti: %s", reason)
 	}
-	e.running, e.port, e.outbound = true, port, outbound
+	e.running, e.port, e.outbound, e.bindAll = true, port, outbound, bindAll
 	e.mu.Unlock()
 	if outbound != "" {
 		e.logs.add(fmt.Sprintf("bootstrapped: socks5 127.0.0.1:%d, channels via %s", port, outbound))

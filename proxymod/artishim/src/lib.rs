@@ -24,6 +24,8 @@ static CLIENT: OnceLock<Arc<TorClient<PreferredRuntime>>> = OnceLock::new();
 /// reuses it: rebinding would fail with EADDRINUSE and look like a bootstrap
 /// failure when the engine is in fact healthy.
 static BOUND_PORT: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
+/// Address the SOCKS listener bound, so a bind-scope change rebinds.
+static BOUND_HOST: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
 /// Last failure, readable from the Go side so the panel can show the reason.
 static LAST_ERROR: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
 
@@ -35,6 +37,7 @@ pub extern "C" fn artex_arti_start(
     port: c_int,
     state_dir: *const c_char,
     outbound_proxy: *const c_char,
+    listen_host: *const c_char,
 ) -> c_int {
     // rustls refuses to pick a provider implicitly; arti links rustls without
     // deciding for us, so choose ring once, before any TLS work.
@@ -42,10 +45,14 @@ pub extern "C" fn artex_arti_start(
 
     let dir = cstr(state_dir);
     let upstream = cstr(outbound_proxy);
+    // Loopback unless the caller says otherwise: a panel in a container has to
+    // listen on every interface for task containers to reach it.
+    let host = cstr(listen_host).unwrap_or_else(|| "127.0.0.1".to_string());
 
     // Already serving on this port: nothing to do, and rebinding would fail.
     if CLIENT.get().is_some()
         && BOUND_PORT.load(std::sync::atomic::Ordering::SeqCst) == port
+        && BOUND_HOST.lock().map(|h| *h == host).unwrap_or(false)
     {
         eprintln!("[arti] already listening on {port}");
         return 0;
@@ -75,10 +82,13 @@ pub extern "C" fn artex_arti_start(
             .map_err(|e| e.to_string())?;
         let _ = CLIENT.set(client);
 
-        let listener = TcpListener::bind(("127.0.0.1", port as u16))
+        let listener = TcpListener::bind((host.as_str(), port as u16))
             .await
-            .map_err(|e| format!("bind 127.0.0.1:{port}: {e}"))?;
+            .map_err(|e| format!("bind {host}:{port}: {e}"))?;
         BOUND_PORT.store(port, std::sync::atomic::Ordering::SeqCst);
+        if let Ok(mut h) = BOUND_HOST.lock() {
+            *h = host.clone();
+        }
         task::spawn(async move {
             loop {
                 match listener.accept().await {
